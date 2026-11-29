@@ -7,16 +7,24 @@ from starlette.websockets import WebSocketDisconnect
 from carrel import __version__
 from carrel.server import make_app
 from carrel.session import Sessions
+from carrel.tailnet import Tailnet
 
 TAILNET = "laptop.example.ts.net"
 READER = "reader@example.com"
 PDF = quote("recsys/Wide & Deep. A Test Paper.pdf")
 
 
+def on_the_tailnet(*logins: str) -> Tailnet:
+    """A tailnet that has said this Mac's name, and asks nothing of the real Tailscale."""
+    net = Tailnet(8517, logins)
+    net.name = TAILNET
+    return net
+
+
 @pytest.fixture
 def client(library):
     return TestClient(
-        make_app(library, hosts={TAILNET}, logins={READER}), base_url="http://127.0.0.1:8517"
+        make_app(library, tailnet=on_the_tailnet(READER)), base_url="http://127.0.0.1:8517"
     )
 
 
@@ -39,8 +47,10 @@ def test_ping_says_which_carrel_answers(client, library):
 
 def test_ping_names_the_tablet_address_when_the_tailnet_publishes_it(library):
     tablet = f"https://{TAILNET}:8443/"
-    app = make_app(library, hosts={TAILNET}, logins={READER}, tablet_url=tablet)
-    client = TestClient(app, base_url="http://127.0.0.1:8517")
+    net = on_the_tailnet(READER)
+    client = TestClient(make_app(library, tailnet=net), base_url="http://127.0.0.1:8517")
+    assert client.get("/api/ping").json()["tablet"] is None
+    net.url = tablet  # published, or found out, after carrel started
     assert client.get("/api/ping").json()["tablet"] == tablet
 
 
@@ -83,6 +93,28 @@ def test_pdf_in_ranges(client):
 )
 def test_who_is_admitted(client, headers, status):
     assert client.get("/", headers=headers).status_code == status
+
+
+def test_the_reader_is_admitted_once_tailscale_says_who_that_is(library):
+    net = on_the_tailnet()
+    client = TestClient(make_app(library, tailnet=net), base_url="http://127.0.0.1:8517")
+
+    def status(host=f"{TAILNET}:8443", login=READER):
+        headers = {"Host": host, "Tailscale-User-Login": login}
+        return client.get("/api/ping", headers=headers).status_code
+
+    assert status() == 403
+    net.logins = frozenset({READER})
+    assert status() == 200
+    assert status(login="someone@else.com") == 403
+    assert status(host="evil.example") == 403
+
+
+def test_without_a_tailnet_only_this_mac_is_admitted(library):
+    client = TestClient(make_app(library), base_url="http://127.0.0.1:8517")
+    assert client.get("/api/ping").status_code == 200
+    headers = {"Host": f"{TAILNET}:8443", "Tailscale-User-Login": READER}
+    assert client.get("/api/ping", headers=headers).status_code == 403
 
 
 def test_websocket_needs_its_own_origin(client):

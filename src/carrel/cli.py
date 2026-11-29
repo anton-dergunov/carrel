@@ -16,7 +16,6 @@ from .agent import AgentError
 from .engine import CONFIG_NAME, Library, LibraryError
 
 DEFAULT_PORT = 8517
-HTTPS_PORT = 8443
 
 
 def find_library(given: str | None) -> Path:
@@ -44,9 +43,9 @@ def running(port: int) -> dict | None:
 def serve(args) -> None:
     import uvicorn
 
-    from . import tailnet
     from .server import make_app
     from .settings import DEFAULT_MODEL, Settings, settings_file
+    from .tailnet import HTTPS_PORT, Tailnet
 
     sys.stdout.reconfigure(line_buffering=True)  # the banner reaches a log file at once
     # Pages attaching to chats and leaving them, to see what drops a connection.
@@ -64,21 +63,18 @@ def serve(args) -> None:
             print(f"  to serve {root}, stop that one, or pass --port")
         return
     library = Library(root, args.engine)
-    name, login = tailnet.identity()
-    logins = set(args.login or ([login] if login else []))
+    tailnet = Tailnet(args.port, args.login or ())
+    tailnet.look()
     extra = tuple(Path(folder).expanduser().resolve() for folder in args.add_dir or [])
     for folder in extra:
         if not folder.is_dir():
             raise LibraryError(f"--add-dir {folder}: no such folder")
     settings = Settings(settings_file())
-    published = bool(name) and tailnet.serves(HTTPS_PORT, args.port)
     app = make_app(
         library,
-        hosts={name} if name else set(),
-        logins=logins,
+        tailnet=tailnet,
         extra_folders=extra,
         settings=settings,
-        tablet_url=f"https://{name}:{HTTPS_PORT}/" if published else None,
     )
 
     print(f"{APP_NAME} {__version__}: {library.root} (PDFs in {library.pdf_root})")
@@ -86,17 +82,20 @@ def serve(args) -> None:
     for folder in [*library.outside_folders(), *extra]:
         print(f"  the agent also reads {folder}")
     print(f"  on this Mac:   http://127.0.0.1:{args.port}/")
-    if name:
-        print(
-            f"  on the tailnet: https://{name}:{HTTPS_PORT}/  for {', '.join(sorted(logins)) or 'nobody'}"
+    if tailnet.name:
+        admitted = (
+            f"for {tailnet.admits()}"
+            if tailnet.logins
+            else "(Tailscale has not said who you are yet; still asking)"
         )
-        if not published:
+        print(f"  on the tailnet: https://{tailnet.name}:{HTTPS_PORT}/  {admitted}")
+        if not tailnet.url:
             print(
                 f"  not published yet; once, run:  tailscale serve --bg --https={HTTPS_PORT} "
                 f"http://127.0.0.1:{args.port}"
             )
     else:
-        print("  Tailscale is not running: this Mac only")
+        print("  Tailscale is not running: this Mac only, until it is")
     if args.exit_with_stdin:
         exit_with_stdin()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning", ws_max_size=4 * 2**20)

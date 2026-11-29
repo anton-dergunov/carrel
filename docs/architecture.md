@@ -12,6 +12,8 @@ Carrel has its own repository and imports the engine's `paperlib.py`, so the lib
 
 The server listens on 127.0.0.1 and is published to the tailnet by `tailscale serve` on port 8443, over HTTPS. It admits only the reader's Tailscale login and checks Host and Origin. There is no password.
 
+The Mac's name on the tailnet and the reader's login come from `tailscale status`. At login carrel may start before Tailscale is ready, which then has no name to give, or a name and no user (seen on 28 Nov 2026: the server knew its name, logged that it served nobody, and refused the iPad until it was restarted). So carrel asks again, after 2 seconds and then less often, down to once a minute, until it has both, and admits the reader from then on. A request never causes the asking. What Tailscale has said stays until carrel stops, so another Tailscale account needs a restart.
+
 ## Starting at login
 
 `carrel agent install` (with serve's own options) writes a launchd agent, `~/Library/LaunchAgents/com.anton.carrel.plist`, that runs `carrel serve` from login onwards, logging to `~/Library/Logs/carrel.log`; `status` and `uninstall` check and remove it. It is Lectern's `lectern agent`, with three changes:

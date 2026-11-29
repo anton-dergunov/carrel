@@ -57,6 +57,7 @@ from .scans import Scans
 from .search import SearchError, search
 from .session import Session, Sessions
 from .settings import DEFAULT_MODEL, LONGEST_NOTE, MODELS, Settings
+from .tailnet import Tailnet
 
 log = logging.getLogger("carrel")
 
@@ -104,15 +105,16 @@ def refusal(headers: Headers, own_page: bool, hosts: set[str], logins: set[str])
 
 
 class Guard:
-    def __init__(self, app, hosts: set[str], logins: set[str]):
+    def __init__(self, app, tailnet: Tailnet):
         self.app = app
-        self.hosts = {host.lower() for host in hosts}
-        self.logins = {login.lower() for login in logins}
+        self.tailnet = tailnet  # read at each request: it may learn who the reader is late
 
     async def __call__(self, scope, receive, send):
         if scope["type"] in ("http", "websocket"):
             own_page = scope["type"] == "websocket" or scope["method"] not in SAFE_METHODS
-            reason = refusal(Headers(scope=scope), own_page, self.hosts, self.logins)
+            reason = refusal(
+                Headers(scope=scope), own_page, self.tailnet.hosts, self.tailnet.logins
+            )
             if reason:
                 if scope["type"] == "websocket":
                     await WebSocket(scope, receive, send).close(code=1008, reason=reason)
@@ -181,8 +183,7 @@ def page(request: Request, name: str, **values: str) -> HTMLResponse:
 
 def make_app(
     library: Library,
-    hosts: set[str] = frozenset(),
-    logins: set[str] = frozenset(),
+    tailnet: Tailnet | None = None,
     extra_folders: tuple[Path, ...] = (),
     sessions: Sessions | None = None,
     settings: Settings | None = None,
@@ -191,10 +192,9 @@ def make_app(
     meaning: Meaning | None = None,
     meaning_map: MeaningMap | None = None,
     highlights: Highlights | None = None,
-    tablet_url: str | None = None,
 ):
-    """`tablet_url`: where the tablet opens this server on the tailnet, if it is published
-    there, for the Mac app's menu."""
+    """`tailnet`: who is admitted beside this Mac itself, and the address the tablet opens,
+    for the Mac app's menu. Without it, only this Mac is."""
     sessions = sessions or Sessions(library, extra_folders, settings=settings)
     highlights = highlights or Highlights(library)
     scans = Scans(library)
@@ -487,7 +487,7 @@ def make_app(
                 "app": APP_NAME,
                 "version": __version__,
                 "library": str(library.root),
-                "tablet": tablet_url,
+                "tablet": tailnet.url if tailnet else None,
             }
         )
 
@@ -715,6 +715,7 @@ def make_app(
     @contextlib.asynccontextmanager
     async def lifespan(app):
         reaper = asyncio.create_task(sessions.reap_forever())
+        looker = asyncio.create_task(tailnet.look_until_known()) if tailnet else None
         meaning.warm()
         meaning_map.warm()  # waits for the space, then draws the map if the library changed
         highlights.refresh_soon(every=0)  # the first time, every PDF: about 14 s, in a thread
@@ -724,6 +725,8 @@ def make_app(
         finally:
             reaper.cancel()
             freer.cancel()
+            if looker:
+                looker.cancel()
             await sessions.close()
 
     app = Starlette(
@@ -764,7 +767,7 @@ def make_app(
         ],
         lifespan=lifespan,
     )
-    return Guard(app, set(hosts), set(logins))
+    return Guard(app, tailnet or Tailnet(0))
 
 
 async def _handle(talk: Session, message: dict) -> None:

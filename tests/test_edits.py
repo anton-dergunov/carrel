@@ -248,3 +248,89 @@ def test_why_an_add_brought_nothing_in(library):
         "model": "claude -p failed: timeout",
         "error": "the site answered with a bot check (Wait)",
     }
+
+
+def arxiv_answers(library, monkeypatch, titles: dict[str, str] | None):
+    """The engine's title search answering with these papers (id -> title), ranked by the
+    engine as arXiv's would be, or not answering (None)."""
+    lib = library.lib
+    asked = []
+
+    def search(words):
+        asked.append(words)
+        if titles is None:
+            return None
+        entries = {
+            arxiv: {
+                "title": title,
+                "authors": ["A. One", "B. Two", "C. Three", "D. Four"],
+                "published": "2023-05-29",
+                "abstract": f"About {title}.",
+            }
+            for arxiv, title in titles.items()
+        }
+        return lib.rank_titles(words, entries)
+
+    monkeypatch.setattr(lib, "arxiv_title_search", search)
+    return asked
+
+
+def test_title_words_that_name_one_paper(library, client, monkeypatch):
+    arxiv_answers(
+        library,
+        monkeypatch,
+        {
+            "2401.00001": "Distributed Direct Preference Optimization",
+            "2401.00002": "Attention Is All You Need",
+        },
+    )
+    found = client.get("/api/find", params={"q": "attention is  all you need"}).json()
+    assert found["match"] == "2401.00002"
+    first = found["candidates"][0]
+    assert first == {
+        "arxiv": "2401.00002",
+        "title": "Attention Is All You Need",
+        "authors": ["A. One", "B. Two", "C. Three"],
+        "more_authors": 1,
+        "published": "2023-05-29",
+        "abstract": "About Attention Is All You Need.",
+    }
+
+
+def test_title_words_that_leave_the_reader_to_choose(library, client, monkeypatch):
+    """The library's own paper comes with its card; a paper skipped before, with why."""
+    arxiv_answers(
+        library,
+        monkeypatch,
+        {
+            "2401.00003": "Filtered Direct Preference Optimization",
+            "2305.18290": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model",
+            "2401.00004": "Token-level Direct Preference Optimization",
+        },
+    )
+    monkeypatch.setattr(
+        library.lib,
+        "skipped_index",
+        lambda: ({"2401.00004": {"reason": "a variant", "date": "2026-01-01"}}, {}),
+    )
+    found = client.get("/api/find", params={"q": "preference optimization"}).json()
+    assert found["match"] is None
+    by_id = {each["arxiv"]: each for each in found["candidates"]}
+    assert by_id["2305.18290"]["paper"]["pdf"] == f"{DPO}.pdf"
+    assert by_id["2401.00004"]["skipped"] == "a variant"
+    assert "paper" not in by_id["2401.00003"] and "skipped" not in by_id["2401.00003"]
+
+
+def test_title_words_arxiv_lacks_or_cannot_answer(library, client, monkeypatch):
+    asked = arxiv_answers(library, monkeypatch, {})
+    assert client.get("/api/find", params={"q": "no such words"}).json() == {
+        "match": None,
+        "candidates": [],
+    }
+    response = client.get("/api/find", params={"q": "the of a"})
+    assert response.status_code == 400 and "words of its title" in response.json()["error"]
+    assert asked == ["no such words"]  # no content words: arXiv is not asked
+
+    arxiv_answers(library, monkeypatch, None)
+    response = client.get("/api/find", params={"q": "attention"})
+    assert response.status_code == 502 and "arXiv" in response.json()["error"]

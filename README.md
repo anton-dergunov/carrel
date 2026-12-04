@@ -43,7 +43,7 @@ Away from the desk I wanted the same thing on an iPad: the paper, the chat besid
 - **Areas** shows the whole library as a map of its topics, each with its subtopics, its literature review and its years.
 - **All** lists every paper, filtered by area, type, years, your tags, or what you have worked with. **Timeline** lays them out year by year.
 - **Map** lays the papers out by what they are about, so related papers sit together whatever folder they are in, with the regions named.
-- Add a paper from arXiv, a web page or a PDF, or remove one, from the tablet.
+- Add a paper from arXiv (by its id or words from its title), a web page or a PDF, or remove one, from the tablet.
 
 <p align="center"><img src="docs/pictures/library.png" width="760" alt="Left, Desk on a tablet: papers to continue, two starred to read, a tag, and the papers added lately. Right, Areas on the Mac: a map of the library's 2,277 papers, each topic a tile sized by its papers, with its subtopics inside."></p>
 

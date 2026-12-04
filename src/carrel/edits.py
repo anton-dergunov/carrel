@@ -2,6 +2,8 @@
 run one at a time, their output streamed back as they print it.
 
 - an arXiv id or address: `paperlib add`, which asks a model for the folder and the summary;
+  words from an arXiv paper's title are first looked up (`Edits.find`, the engine's title search
+  and ranking), and the paper they clearly name, or the one the reader picks, is added by its id;
 - a web page's address, into an area the reader picks: `paperlib add-web`;
 - a PDF the page uploads, into an area the reader picks: `paperlib add-pdf`;
 - a paper out: `paperlib remove --yes`, which deletes its text, PDF and the agent's note (the
@@ -37,6 +39,8 @@ ARXIV = re.compile(
 )
 WEB = re.compile(r"^https?://[^\s/]+\.[^\s]+$")
 LONGEST_TITLE = 300
+CANDIDATES = 8  # the matches a title search offers the reader, best first
+AUTHORS = 3  # the authors a match names; the rest are counted
 LONGEST_REASON = 300
 
 
@@ -59,6 +63,7 @@ class Edits:
         self.library = library
         self.command = command or (lambda args: [str(library.engine / "bin" / "paperlib"), *args])
         self.running = asyncio.Lock()
+        self.finding = asyncio.Lock()  # one title search at a time: arXiv asks for a pause
         self._finishing: set[asyncio.Task] = set()
 
     def _topic(self, topic: str | None) -> str:
@@ -100,6 +105,50 @@ class Edits:
         if reason and reason.strip():
             args += ["--reason", _one_line(reason, LONGEST_REASON)]
         return args
+
+    async def find(self, words: str) -> dict:
+        """arXiv's papers whose titles hold `words`, by the engine's search and ranking:
+
+        {"match": the id the words clearly name, or None when the reader chooses,
+         "candidates": [{arxiv, title, authors, more_authors, published, abstract,
+                         paper: its card, when the library has it,
+                         skipped: why, when the reader skipped it before}]}   best first
+        """
+        words = _one_line(words, LONGEST_TITLE)
+        lib = self.library.lib
+        if not lib.title_words(words):
+            raise EditError("Give a few words of its title.")
+        async with self.finding:
+            ranked = await asyncio.to_thread(lib.arxiv_title_search, words)
+        if ranked is None:
+            raise EditError("arXiv did not answer; try again in a moment.", 502)
+        return await asyncio.to_thread(self._candidates, words, ranked)
+
+    def _candidates(self, words: str, ranked: list) -> dict:
+        lib = self.library.lib
+        in_library = lib.library_arxiv_ids()
+        skipped_by_id, skipped_by_title = lib.skipped_index()
+        candidates = []
+        for arxiv_id, entry in ranked[:CANDIDATES]:
+            authors = entry.get("authors") or []
+            found = {
+                "arxiv": arxiv_id,
+                "title": entry.get("title") or arxiv_id,
+                "authors": authors[:AUTHORS],
+                "more_authors": max(0, len(authors) - AUTHORS),
+                "published": str(entry.get("published") or ""),
+                "abstract": entry.get("abstract") or "",
+            }
+            path = in_library.get(arxiv_id)
+            if path and (card := self.card(path)):
+                found["paper"] = card
+            skip = skipped_by_id.get(arxiv_id) or skipped_by_title.get(
+                lib.norm_title(entry.get("title"))
+            )
+            if skip and "paper" not in found:
+                found["skipped"] = str(skip.get("reason") or "")
+            candidates.append(found)
+        return {"match": lib.title_match(words, ranked), "candidates": candidates}
 
     def papers_now(self) -> set[Path]:
         return set(self.library.lib.paper_files())

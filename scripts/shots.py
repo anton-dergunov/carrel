@@ -45,9 +45,10 @@ request), opens the turn's fold, taps the answer's first citation, reloads the p
 the chat come back, and takes a shot after each step. Prints the page the PDF is on at each
 step. Each run starts a new chat: the browser remembers none. --add types SOURCE into the
 library's Add sheet (a PDF's path is chosen as the file, into the first area) and shoots what
-it shows (a paper the library has is shown at once, and nothing runs); --add-run also presses
-Add and shoots the command running and the card its end draws, which adds the paper: a
-throwaway library only.
+it shows (a paper the library has is shown at once, and nothing runs); title words are looked
+up (Find, which only reads) and what it found is shot, with any add it would start blocked;
+--add-run also presses Add (or lets Find's add run) and shoots the command running and the
+card its end draws, which adds the paper: a throwaway library only.
 """
 
 import argparse
@@ -672,6 +673,19 @@ def add_pass(page, source: str, run: bool, out: Path) -> None:
         "add:", source, "| button:", button, "|", page.inner_text("#add-sheet .add-results") or "-"
     )
     page.screenshot(path=out / "add-typed.png")
+    if button == "Find":
+        if not run:  # Find only reads, but adds the paper the words clearly name
+            page.route("**/api/add", lambda route: route.abort())
+        page.click("#add-sheet .add-row button")
+        page.wait_for_selector("#add-sheet .add-result:not(.running)", timeout=180_000)
+        page.wait_for_timeout(300)
+        print("found:", " | ".join(page.inner_text("#add-sheet .add-results").split("\n")[:8]))
+        page.screenshot(path=out / "add-found.png")
+        if page.locator("#add-sheet .choice-abstract").count():
+            page.click("#add-sheet .choice-abstract summary")
+            page.wait_for_timeout(200)
+            page.screenshot(path=out / "add-found-abstract.png")
+        return
     if not run or button != "Add":
         return
     page.click("#add-sheet .add-row button")

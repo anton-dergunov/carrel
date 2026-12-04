@@ -344,6 +344,15 @@ def make_app(
         log.info("adding: paperlib %s", " ".join(args))
         return streamed(lines)
 
+    async def find_paper(request: Request) -> Response:
+        """arXiv's papers whose titles hold the words `?q=`, best first, and the one they clearly
+        name (`Edits.find`): the page adds that one, or lets the reader choose."""
+        try:
+            found = await edits.find(request.query_params.get("q", ""))
+        except EditError as error:
+            return JSONResponse({"error": str(error)}, status_code=error.status)
+        return JSONResponse(found, headers={"Cache-Control": "no-store"})
+
     async def remove_paper(request: Request) -> Response:
         """A paper out of the library, once the reader has confirmed it: {pdf, reason}."""
         try:
@@ -742,6 +751,7 @@ def make_app(
             Route("/api/similar/{path:path}", similar_papers),
             Route("/api/map", map_document),
             Route("/api/add", add_paper, methods=["POST"]),
+            Route("/api/find", find_paper),
             Route("/api/remove", remove_paper, methods=["POST"]),
             Route("/pdf/{path:path}", pdf, methods=["GET", "HEAD"]),
             Route("/pdf/{path:path}", save_pdf, methods=["PUT"]),

@@ -1703,6 +1703,19 @@ button.danger { background: var(--error); color: var(--surface); padding: 6px 14
 .add-result .result-latest { margin: 0; font: calc(12px * var(--scale))/1.45 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .add-result .result-latest:empty { display: none; }
 #add-sheet .hint[hidden] { display: none; }
+.add-result.none .result-head .icon { color: var(--muted); }
+/* The closest titles to the words given, to choose one from. */
+.title-choices { list-style: none; margin: 0; padding: 0; max-height: min(55vh, 520px); overflow: auto; overscroll-behavior: contain; }
+.title-choice { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.title-choice:first-child { border-top: 0; }
+.title-choice .choice-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.title-choice .choice-title { margin: 0; font: 500 calc(14.5px * var(--scale))/1.35 var(--ui); color: var(--text); overflow-wrap: anywhere; }
+.title-choice .choice-meta, .title-choice .choice-note { margin: 0; font-size: calc(12.5px * var(--scale)); line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.title-choice .choice-note { font-style: italic; }
+.title-choice .choice-abstract summary { cursor: pointer; width: fit-content; font-size: calc(12.5px * var(--scale)); color: var(--muted); }
+.title-choice .choice-abstract p { margin: 4px 0 2px; font-size: calc(13px * var(--scale)); line-height: 1.45; color: var(--text); }
+.title-choice button { flex: none; margin-top: 1px; }
+#add-sheet .title-choice .plain { padding: 7px 4px; }
 .confirm-remove { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .confirm-remove .warning { margin: 0; font-size: calc(13.5px * var(--scale)); line-height: 1.4; color: var(--text); }
 .confirm-remove .buttons { display: flex; align-items: center; gap: 12px; }

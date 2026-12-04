@@ -1,6 +1,8 @@
 // Adding papers to the library, and the stream of a command's output that adding and removing
 // share. The laptop runs the engine's own commands (edits.py): an arXiv paper is filed by the
-// engine, a web page or a PDF goes into the area the reader picks.
+// engine, a web page or a PDF goes into the area the reader picks. Words from an arXiv paper's
+// title are looked up first (/api/find): the paper they clearly name is added, else the reader
+// chooses among the closest titles.
 
 import { arxivId, plainTitle } from './library.js';
 import { element, icon, paperRow } from './rows.js';
@@ -10,10 +12,32 @@ export function isArxiv(source) {
   return arxivId(source) !== null;
 }
 
-/** The paper in `papers` (the library's document) that `source` names by its arXiv id, if any. */
+/**
+ * What the box holds: 'arxiv' (an id or address), 'web' (another page's address), 'title' (words
+ * from a title, looked up on arXiv), or '' (nothing yet).
+ */
+export function sourceKind(source) {
+  const text = String(source).trim();
+  if (!text) return '';
+  if (isArxiv(text)) return 'arxiv';
+  if (/^https?:\/\//i.test(text)) return 'web';
+  return 'title';
+}
+
+/** A title as lower-case words, as the engine compares titles (its `norm_title`). */
+export function normTitle(title) {
+  return String(title ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/**
+ * The paper in `papers` (the library's document) that `source` names: by its arXiv id, or, for
+ * title words, by being its whole title.
+ */
 export function paperNamed(papers, source) {
   const id = arxivId(source);
-  return id ? (papers.find((paper) => paper.arxiv === id) ?? null) : null;
+  if (id) return papers.find((paper) => paper.arxiv === id) ?? null;
+  const wanted = sourceKind(source) === 'title' ? normTitle(source) : '';
+  return wanted ? (papers.find((paper) => normTitle(paper.title) === wanted) ?? null) : null;
 }
 
 /**
@@ -82,6 +106,7 @@ export function addResult({ outcome, papers = [], reason = '' }, { printed = '',
     added: [papers.length > 1 ? `Added ${papers.length} papers` : `Added to ${first?.topic ?? 'the library'}`, 'check'],
     exists: ['Already in your library', 'book-open-check'],
     skipped: ['You skipped this paper before', 'info'],
+    none: ['Nothing found on arXiv', 'search'],
     failed: ['Not added', 'info'],
   };
   const [text, mark] = heads[outcome] ?? heads.failed;
@@ -118,6 +143,48 @@ export function addResult({ outcome, papers = [], reason = '' }, { printed = '',
     output.append(element('summary', '', 'What the library printed'));
     output.append(element('pre', 'lines', printed));
     output.open = outcome === 'failed' && !reason;
+  }
+  return box;
+}
+
+/**
+ * The closest titles to the words the reader gave, best first, to choose one from: its title, its
+ * authors, year and id, and its abstract, folded; Add, or Open for a paper the library has, or why
+ * it was skipped. `candidates` are /api/find's; `onAdd(candidate)` adds one.
+ */
+export function titleChoices(candidates, { onAdd, onOpen }) {
+  const box = element('div', 'add-result choose');
+  box.setAttribute('role', 'status');
+  const head = box.appendChild(element('p', 'result-head'));
+  head.append(icon('search'), element('span', '', 'Which paper?'));
+  box.append(element('p', 'result-hint', 'These words are in several titles. Choose one, or give more of its title.'));
+  const list = box.appendChild(element('ol', 'title-choices'));
+  for (const candidate of candidates) {
+    const item = list.appendChild(element('li', 'title-choice'));
+    const text = item.appendChild(element('div', 'choice-text'));
+    const title = plainTitle(candidate.title);
+    text.append(element('p', 'choice-title', title));
+    const authors = candidate.authors.join(', ') + (candidate.more_authors ? ' et al.' : '');
+    const said = [authors, candidate.published.slice(0, 4), candidate.arxiv].filter(Boolean).join(' · ');
+    text.append(element('p', 'choice-meta', said));
+    if (candidate.skipped !== undefined) {
+      text.append(element('p', 'choice-note', candidate.skipped ? `You skipped it before: ${candidate.skipped}` : 'You skipped it before.'));
+    }
+    if (candidate.abstract) {
+      const abstract = text.appendChild(element('details', 'choice-abstract'));
+      abstract.append(element('summary', '', 'Abstract'), element('p', '', candidate.abstract));
+    }
+    if (candidate.paper) {
+      const open = item.appendChild(element('button', 'plain', 'Open'));
+      open.type = 'button';
+      open.title = 'Already in your library';
+      open.addEventListener('click', () => onOpen(candidate.paper));
+    } else if (candidate.skipped === undefined) {
+      const add = item.appendChild(element('button', 'primary', 'Add'));
+      add.type = 'button';
+      add.setAttribute('aria-label', `Add ${title}`);
+      add.addEventListener('click', () => onAdd(candidate));
+    }
   }
   return box;
 }
@@ -167,7 +234,7 @@ export function startAdding({ topics, papers = () => [], onAdded, openPaper }) {
     title.append(element('h2', '', 'Add a paper'));
     const source = element('input');
     source.type = 'text';
-    source.placeholder = "arXiv id or address, or a web page's address";
+    source.placeholder = "arXiv id, address or title words, or a web page's address";
     source.setAttribute('aria-label', 'What to add');
     Object.assign(source, { autocomplete: 'off', autocapitalize: 'off', spellcheck: false, enterKeyHint: 'go' });
     const file = element('input');
@@ -208,17 +275,18 @@ export function startAdding({ topics, papers = () => [], onAdded, openPaper }) {
 
     const update = () => {
       const pdf = file.files?.[0];
+      const kind = pdf ? 'pdf' : sourceKind(source.value);
       known = pdf ? null : paperNamed(papers(), source.value);
-      const filed = !pdf && isArxiv(source.value);
-      where.hidden = filed || (!pdf && !source.value.trim());
+      const filed = kind === 'arxiv' || kind === 'title' || kind === '';
+      where.hidden = filed;
       hint.hidden = Boolean(known) || finished;
-      hint.textContent = pdf
-        ? `${pdf.name}: choose the area it goes in.`
-        : filed || !source.value.trim()
-          ? 'An arXiv paper is filed by the library: a model picks its area and writes its summary.'
-          : 'A web page is printed to a PDF and its text kept; choose the area it goes in.';
-      add.textContent = known ? 'Open' : 'Add';
-      add.disabled = running || (!known && ((!pdf && !source.value.trim()) || (!filed && !area.value)));
+      hint.textContent = {
+        pdf: `${pdf?.name}: choose the area it goes in.`,
+        web: 'A web page is printed to a PDF and its text kept; choose the area it goes in.',
+        title: 'Title words are looked up on arXiv: the paper they clearly name is added, else you choose.',
+      }[kind] ?? 'An arXiv paper is filed by the library: a model picks its area and writes its summary.';
+      add.textContent = known ? 'Open' : kind === 'title' ? 'Find' : 'Add';
+      add.disabled = running || (!known && (kind === '' || (!filed && !area.value)));
       if (!running && !finished) {
         result.replaceChildren(...(known ? [addResult({ outcome: 'exists', papers: [known] }, { onOpen: openIt, openButton: false })] : []));
       }
@@ -241,12 +309,11 @@ export function startAdding({ topics, papers = () => [], onAdded, openPaper }) {
       if (event.key === 'Enter' && !add.disabled) add.click();
     });
 
-    add.addEventListener('click', async () => {
-      if (known) return openIt(known);
-      const pdf = file.files?.[0];
+    /** Runs an add (`start(onLine)`, the command's promise), showing `doing` while it runs. */
+    const adding = async (start, doing) => {
       running = true;
       update();
-      const progress = addProgress(isArxiv(source.value) && !pdf ? 'Asking arXiv, then a model for its area…' : 'Adding…');
+      const progress = addProgress(doing);
       result.replaceChildren(progress.box);
       const printed = [];
       const onLine = (line) => {
@@ -255,19 +322,8 @@ export function startAdding({ topics, papers = () => [], onAdded, openPaper }) {
       };
       let card;
       try {
-        const ended = pdf
-          ? await runCommand(
-              `/api/add?${new URLSearchParams({ topic: area.value, title: named.value, name: pdf.name })}`,
-              { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: pdf },
-              onLine,
-            )
-          : await runCommand(
-              '/api/add',
-              { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: source.value, topic: area.value, title: named.value }) },
-              onLine,
-            );
-        card = ended;
-        if (ended.outcome === 'added') {
+        card = await start(onLine);
+        if (card.outcome === 'added') {
           source.value = '';
           file.value = '';
           onAdded();
@@ -280,6 +336,70 @@ export function startAdding({ topics, papers = () => [], onAdded, openPaper }) {
         update();
       }
       result.replaceChildren(addResult(card, { printed: printed.join('\n'), rowOf, onOpen: openIt, onAgain: again }));
+    };
+
+    const addFiled = (body, doing = 'Asking arXiv, then a model for its area…') =>
+      adding(
+        (onLine) => runCommand('/api/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, onLine),
+        doing,
+      );
+
+    /** Shows a card in place of what the sheet showed, once a search has ended. */
+    const show = (box) => {
+      running = false;
+      finished = true;
+      update();
+      result.replaceChildren(box);
+    };
+
+    /** Looks the title words up on arXiv: adds the paper they clearly name, else offers the closest. */
+    const find = async () => {
+      running = true;
+      update();
+      result.replaceChildren(addProgress('Looking it up on arXiv…').box);
+      let found;
+      try {
+        const response = await fetch(`/api/find?${new URLSearchParams({ q: source.value.trim() })}`);
+        found = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(found?.error ?? `${response.status} ${response.statusText}`);
+      } catch (error) {
+        return show(addResult({ outcome: 'failed', reason: String(error.message || error) }, { onOpen: openIt }));
+      }
+      const { candidates } = found;
+      const match = candidates.find((candidate) => candidate.arxiv === found.match);
+      if (match?.paper) return show(addResult({ outcome: 'exists', papers: [match.paper] }, { rowOf, onOpen: openIt }));
+      if (match && match.skipped !== undefined) {
+        const why = match.skipped ? `: ${match.skipped}` : '.';
+        return show(addResult({ outcome: 'skipped', reason: `“${plainTitle(match.title)}”${why}` }, { onOpen: openIt }));
+      }
+      if (match) return addFiled({ source: match.arxiv }, `Found “${plainTitle(match.title)}”: asking a model for its area…`);
+      if (!candidates.length) {
+        return show(addResult({ outcome: 'none', reason: 'No paper on arXiv has these words in its title. Try other words, or its arXiv id.' }, { onOpen: openIt }));
+      }
+      show(
+        titleChoices(candidates, {
+          onOpen: openIt,
+          onAdd: (candidate) => addFiled({ source: candidate.arxiv }, `Adding “${plainTitle(candidate.title)}”: asking a model for its area…`),
+        }),
+      );
+    };
+
+    add.addEventListener('click', () => {
+      if (known) return openIt(known);
+      const pdf = file.files?.[0];
+      if (pdf) {
+        return adding(
+          (onLine) =>
+            runCommand(
+              `/api/add?${new URLSearchParams({ topic: area.value, title: named.value, name: pdf.name })}`,
+              { method: 'POST', headers: { 'Content-Type': 'application/pdf' }, body: pdf },
+              onLine,
+            ),
+          'Adding…',
+        );
+      }
+      if (sourceKind(source.value) === 'title') return find();
+      addFiled({ source: source.value, topic: area.value, title: named.value }, isArxiv(source.value) ? undefined : 'Adding…');
     });
 
     update();

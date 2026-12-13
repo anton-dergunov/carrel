@@ -178,7 +178,14 @@ def test_no_chats_yet(client, monkeypatch, tmp_path):
 def test_the_note_is_shared_by_every_page(client):
     settings = client.get("/api/settings").json()
     assert (settings["note"], settings["default_model"]) == ("", "opus")
-    assert [model["id"] for model in settings["models"]] == ["opus", "sonnet", "haiku"]
+    assert [model["id"] for model in settings["models"]] == ["fable", "opus", "sonnet", "haiku"]
+    assert [level["id"] for level in settings["efforts"]] == [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    ]
     saved = client.put("/api/settings", json={"note": "Brief."}, headers=OWN)
     assert saved.json()["note"] == "Brief."
     assert client.get("/api/settings").json()["note"] == "Brief."

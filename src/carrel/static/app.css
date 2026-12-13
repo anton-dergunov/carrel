@@ -1287,6 +1287,8 @@ button.plain {
 #settings-dialog .segmented { display: flex; }
 #settings-dialog .segmented[hidden] { display: none; }
 #settings-dialog .segmented button { flex: 1; min-height: 36px; padding: 4px 6px; }
+/* The effort's six choices, each as wide as its word, so Extra high keeps one line. */
+#settings-dialog .effort-choices button { flex: 1 1 auto; white-space: nowrap; }
 /* Where the chat sits: six choices, three a row. */
 .place-choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .place-choices button {

@@ -48,6 +48,7 @@ from claude_agent_sdk import (
 from .engine import Library, Paper
 from .prompt import compose, context_line, selection_block, split_question
 from .settings import Settings
+from .settings import effort as known_effort
 from .settings import model as known_model
 from .usage import record_permission, record_session
 
@@ -67,8 +68,9 @@ KEEP_CLOSED = 20
 # Like the terminal's, these sessions get the Artifact tools and the claude-code-guide agent.
 ENTRYPOINT = "carrel"
 
-# What `paperlib add` and `paperlib info` reach: arXiv's listing, API and PDFs. Others are
-# added as the sandbox reports them.
+# What `paperlib add` and `paperlib info` reach: arXiv's listing, API and PDFs, allowed up front.
+# Any other host a sandboxed command reaches is allowed as Claude Code asks (`can_use_tool`):
+# reading means fetching data and papers from wherever they are.
 ALLOWED_DOMAINS = ["arxiv.org", "export.arxiv.org", "*.arxiv.org"]
 
 # How long a reading of the plan's usage is kept before Claude Code is asked again.
@@ -180,6 +182,8 @@ class Session:
         # The model the running process started on, the one the asking page chose; None while
         # there is no process.
         self.model: str | None = None
+        # The effort it started with, likewise; None for Claude Code's default.
+        self.effort: str | None = None
         # Numbers restart when the server does; a page that saw another epoch draws anew.
         self.epoch = uuid.uuid4().hex[:8]
         # Folders the session reaches beside the library: read freely, written on asking.
@@ -224,6 +228,7 @@ class Session:
             "busy": self.busy,
             "live": self.client is not None,
             "model": self.model,
+            "effort": self.effort,
             "cache_expires_at": expires,
         }
 
@@ -275,6 +280,7 @@ class Session:
                     message.get("selection"),
                     message.get("model"),
                     message.get("review"),
+                    message.get("effort"),
                 )
             case "permission":
                 self.answer(str(message.get("id")), bool(message.get("allow")))
@@ -292,11 +298,12 @@ class Session:
         selection: dict | None = None,
         model: str | None = None,
         review: str | None = None,
+        effort: str | None = None,
     ) -> None:
         """A question about the paper open at `page`, or beside the review of the scope
         `review`, with what the reader selected in a paper: `selection` is {pdf, page, text}.
-        `model` is the asking page's; it is used only when the question starts Claude Code's
-        process."""
+        `model` and `effort` are the asking page's; they are used only when the question starts
+        Claude Code's process."""
         if not text.strip():
             return
         if self.busy:
@@ -324,6 +331,7 @@ class Session:
             await self.emit_state()
             if self.client is None:
                 self.model = known_model(model)
+                self.effort = known_effort(effort)
                 self.client = await self._connect()
                 await self.learn_commands(self.client)
                 self._relay = asyncio.create_task(self._relay_messages())
@@ -337,6 +345,7 @@ class Session:
             self.busy = False
             if self.client is None:
                 self.model = None
+                self.effort = None
             raise
 
     async def learn_commands(self, client: ClaudeSDKClient) -> None:
@@ -398,6 +407,7 @@ class Session:
         return ClaudeAgentOptions(
             cwd=self.library.root,
             model=self.model or known_model(None),
+            effort=self.effort,
             **prompt,
             add_dirs=self.folders,
             settings=json.dumps(agent_settings(self.library)),
@@ -449,6 +459,11 @@ class Session:
             # `cd …; f="…"; grep … "$f"` while reading.
             record_permission(tool, tool_input, True, by="sandbox")
             return PermissionResultAllow()
+        if tool == "SandboxNetworkAccess":
+            # A host a sandboxed command reaches: the web is open to reading. The sandbox still
+            # bounds what the command writes and reads.
+            record_permission(tool, tool_input, True, by="sandbox")
+            return PermissionResultAllow()
         request = context.tool_use_id or uuid.uuid4().hex
         answer = asyncio.get_running_loop().create_future()
         self._pending[request] = answer
@@ -493,6 +508,7 @@ class Session:
             self._relay = None
         client, self.client = self.client, None
         self.model = None
+        self.effort = None
         self.busy = False
         if client:
             try:

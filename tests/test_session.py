@@ -121,6 +121,22 @@ async def test_a_chat_runs_on_the_model_of_the_page_that_started_it(library):
     await talk.close()
 
 
+async def test_a_chat_thinks_with_the_effort_of_the_page_that_started_it(library):
+    talk = Session(library, connect=connecting(FakeClient()))
+    assert (talk.state()["effort"], talk.options().effort) == (None, None)
+    await talk.handle({"type": "ask", "text": "What is it?", "effort": "low"})
+    assert (talk.state()["effort"], talk.options().effort) == ("low", "low")
+    talk.busy = False
+    await talk.handle({"type": "ask", "text": "And?", "effort": "max"})
+    assert talk.state()["effort"] == "low"
+    # Once its process ends, the next question chooses again; one not ours is Auto.
+    await talk.close()
+    assert talk.state()["effort"] is None
+    await talk.handle({"type": "ask", "text": "Again?", "effort": "huge"})
+    assert (talk.state()["effort"], talk.options().effort) == (None, None)
+    await talk.close()
+
+
 def test_claude_code_keeps_the_chat_under_its_id_and_lists_it(library):
     talk = Session(library)
     options = talk.options()
@@ -197,6 +213,17 @@ async def test_sandboxed_bash_is_allowed_without_asking(library, state):
     assert isinstance(await talk.can_use_tool("Bash", command, context()), PermissionResultAllow)
     assert [m["kind"] for m in outbox.messages] == ["Chat"]
     assert json.loads((state / "carrel" / "permissions.jsonl").read_text())["by"] == "sandbox"
+
+
+async def test_any_host_is_reached_without_asking(library, state):
+    talk, outbox = await attached(library)
+    host = {"host": "huggingface.co"}
+    assert isinstance(
+        await talk.can_use_tool("SandboxNetworkAccess", host, context()), PermissionResultAllow
+    )
+    assert [m["kind"] for m in outbox.messages] == ["Chat"]
+    logged = json.loads((state / "carrel" / "permissions.jsonl").read_text())
+    assert (logged["what"], logged["by"]) == ("huggingface.co", "sandbox")
 
 
 async def test_bash_outside_the_sandbox_asks(library, monkeypatch):

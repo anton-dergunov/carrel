@@ -77,12 +77,15 @@ export function startChat({
   const modelButton = document.getElementById('model');
   const commandList = document.getElementById('commands');
   const settings = startSettings({
-    liveModel: () => model,
-    name: modelName,
+    liveModel: () => (model ? { model, effort } : null),
+    name: (setting) => runsOn(setting),
     onOpen: () => showSheet(false),
     onModel: () => renderStatus(),
     layout,
   });
+  /** {model, effort} as the status line names it: "Opus · High", or "Opus" on Auto. */
+  const runsOn = ({ model: id, effort: level }) =>
+    [modelName(id), level ? settings.effortName(level) : null].filter(Boolean).join(' · ');
   const overview = startOverview({
     // In this chat when it is only about this paper, so the paper the skill reads stays in a
     // chat about it; else in a new one, and this chat waits in the list.
@@ -115,6 +118,7 @@ export function startChat({
   let usageAskedAt = 0;
   let usageTimer = 0;
   let model = null; // the model this chat's process runs on; null while there is none
+  let effort = null; // the effort it thinks with; null for Claude Code's default
 
   // Answer blocks drawn from the stream that the complete message has not yet replaced.
   const streamed = [];
@@ -201,6 +205,7 @@ export function startChat({
     setBusy(data.busy);
     cacheExpiresAt = data.cache_expires_at;
     model = data.model ?? null;
+    effort = data.effort ?? null;
     renderStatus();
   }
 
@@ -219,6 +224,7 @@ export function startChat({
         review: currentReview(),
         selection: passage,
         model: settings.model(),
+        effort: settings.effort(),
       }),
     );
     setBusy(true);
@@ -266,9 +272,9 @@ export function startChat({
 
   function renderStatus() {
     const parts = [];
-    // The model this chat runs on, or the one its next question starts on.
-    const shown = model ?? settings.model();
-    modelButton.textContent = shown ? modelName(shown) : 'Model';
+    // What this chat runs on, or what its next question starts on.
+    const shown = model ? { model, effort } : { model: settings.model(), effort: settings.effort() };
+    modelButton.textContent = shown.model ? runsOn(shown) : 'Model';
     if (!attached) parts.push('reconnecting…');
     // While a question runs it reads the cache again and refreshes it: no countdown till it ends.
     if (cacheExpiresAt != null && !busy) {

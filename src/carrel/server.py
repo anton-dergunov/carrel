@@ -56,7 +56,7 @@ from .meaning_map import MeaningMap
 from .scans import Scans
 from .search import SearchError, search
 from .session import Session, Sessions
-from .settings import DEFAULT_MODEL, LONGEST_NOTE, MODELS, Settings
+from .settings import DEFAULT_MODEL, EFFORTS, LONGEST_NOTE, MODELS, Settings
 from .tailnet import Tailnet
 
 log = logging.getLogger("carrel")
@@ -484,6 +484,7 @@ def make_app(
                 **values,
                 "models": [{"id": alias, "name": name} for alias, name in MODELS.items()],
                 "default_model": DEFAULT_MODEL,
+                "efforts": [{"id": level, "name": name} for level, name in EFFORTS.items()],
                 "longest_note": LONGEST_NOTE,
             }
         )

@@ -1,8 +1,8 @@
-"""The chats' settings: the models a chat may run on, and a note about the reader for the
-system prompt.
+"""The chats' settings: the models a chat may run on and the efforts it may think with, and a
+note about the reader for the system prompt.
 
-The note is kept on the server, so every device shares it. The model is each device's own
-(a page sends it with a question). Both apply when a chat's Claude Code process starts (a new
+The note is kept on the server, so every device shares it. The model and the effort are each
+device's own (a page sends them with a question). All apply when a chat's Claude Code process starts (a new
 chat, or one resumed after its cache expired); a running chat keeps what it started with, so
 its prompt cache stays valid.
 """
@@ -14,7 +14,9 @@ from pathlib import Path
 from .usage import state_dir
 
 # The aliases Claude Code takes, which follow each model's latest release.
-MODELS = {"opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku"}
+MODELS = {"fable": "Fable", "opus": "Opus", "sonnet": "Sonnet", "haiku": "Haiku"}
+# The efforts Claude Code takes (`--effort`). None of them, Auto, leaves the model's own default.
+EFFORTS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"}
 # What a chat runs on when the page names no model, or one not in MODELS.
 DEFAULT_MODEL = "opus"
 DEFAULTS = {"note": ""}
@@ -41,6 +43,11 @@ def checked(data: object) -> dict:
 def model(name: object) -> str:
     """The model a page asked for, when it is one of ours."""
     return name if isinstance(name, str) and name in MODELS else DEFAULT_MODEL
+
+
+def effort(name: object) -> str | None:
+    """The effort a page asked for, when it is one of ours; None, Claude Code's default."""
+    return name if isinstance(name, str) and name in EFFORTS else None
 
 
 def load(path: Path) -> dict:

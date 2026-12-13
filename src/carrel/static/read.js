@@ -39,6 +39,10 @@ const canvasPixels = () => (window.carrelLook.eink() ? EINK_CANVAS_PIXELS : unde
 // The papers kept loaded (PDF.js's documents), the one showing among them: coming back to a tab
 // skips fetching and parsing its paper again. Each holds its worker's memory, tens of MB.
 const KEPT_PAPERS = 3;
+// How long after the app comes back its sideways scroll is put back (see createReader), and how
+// long the trace of a return runs.
+const SETTLE_MS = 1500;
+const TRACE_MS = 3000;
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = `${ASSETS}pdf.worker.min.mjs`;
 
@@ -145,7 +149,8 @@ export function createReader({ onPage, onPlace, onFound, onSaved }) {
   eventBus.on('updateviewarea', ({ location }) => {
     if (file && location) {
       lastPlace = { page: location.pageNumber, scale: location.scale, left: Math.round(location.left), top: Math.round(location.top) };
-      onPlace(lastPlace);
+      // Hidden, or just back, the scroll may be Safari's (below): the place is saved once it settles.
+      if (document.visibilityState === 'visible' && !settling()) onPlace(lastPlace);
     }
   });
 
@@ -168,33 +173,83 @@ export function createReader({ onPage, onPlace, onFound, onSaved }) {
     if (container.clientWidth !== width) refit();
   }).observe(container);
 
-  // Coming back to the app (iPad Safari) can leave the container's sideways scroll at 0 while
-  // the zoom and the vertical scroll stay: the container is laid out at no width for a moment, and
-  // the browser clamps its scrollLeft. The last scroll seen while the page was showing is put back.
-  let seen = null;
-  let settleAt = 0; // scrolls just after coming back are the browser's, not the reader's
+  // Coming back to the app (iPad Safari) left a zoomed paper at its left edge, every time, with
+  // the zoom and the vertical scroll kept. The sideways scroll is taken as the page is hidden,
+  // while it is still the reader's, and for a moment after the page shows again it is put back
+  // whenever it differs, whatever Safari set it to meanwhile and however late; the reader's first
+  // touch, wheel or key ends that, as does a change of zoom. Meanwhile no place is saved, so a
+  // page iOS reloads comes back to the place held, not to the edge.
+  let held = null; // {left, top, scale} as the page was hidden
+  let seen = null; // the last scroll while showing, for a page hidden without notice
+  let settleUntil = 0; // until when the scroll is put back (performance.now())
+  let settleFrame = 0;
+  const settling = () => performance.now() < settleUntil;
+  // What the scroll did around a return, for the server's log (temporary: to see what Safari does).
+  const trace = resumeTrace(() => ({
+    left: Math.round(container.scrollLeft),
+    top: Math.round(container.scrollTop),
+    width: container.clientWidth,
+    scrollWidth: container.scrollWidth,
+    scale: Math.round(viewer.currentScale * 1000) / 1000,
+    held: held && Math.round(held.left),
+  }));
+  // The page's first place, as loaded: a page iOS reloaded while away shows here, not as a return.
+  trace.begin('reader made');
+  trace.finish(2 * TRACE_MS);
   container.addEventListener(
     'scroll',
     () => {
-      if (document.visibilityState === 'visible' && container.clientWidth && performance.now() > settleAt) {
-        seen = { left: container.scrollLeft, scale: viewer.currentScale };
+      trace.note('scroll');
+      if (document.visibilityState === 'visible' && container.clientWidth && !settling()) {
+        seen = { left: container.scrollLeft, top: container.scrollTop, scale: viewer.currentScale };
       }
     },
     { passive: true },
   );
-  function putBackSideways() {
-    if (!seen || !seen.left || container.scrollLeft || seen.scale !== viewer.currentScale) return;
-    container.scrollLeft = seen.left;
+  function hold(why) {
+    trace.begin(why);
+    // Held once a time away: a pagehide after the page was hidden may see Safari's scroll.
+    if (!pdfDocument || settling() || held) return;
+    held = container.clientWidth ? { left: container.scrollLeft, top: container.scrollTop, scale: viewer.currentScale } : seen;
+    trace.note('held');
   }
-  function afterResume() {
+  function putBack() {
+    if (!held || !settling() || held.scale !== viewer.currentScale) return endSettling();
+    const left = Math.min(held.left, container.scrollWidth - container.clientWidth);
+    if (container.clientWidth && Math.abs(container.scrollLeft - left) > 1) {
+      container.scrollLeft = left;
+      trace.note('put back');
+    }
+    settleFrame = requestAnimationFrame(putBack);
+  }
+  function endSettling() {
+    if (!settleUntil) return;
+    settleUntil = 0;
+    held = null;
+    cancelAnimationFrame(settleFrame);
+    trace.note('settled');
+    // The place as it is now, which the settling kept from being saved.
+    if (lastPlace) onPlace(lastPlace);
+  }
+  function afterResume(why) {
     if (document.visibilityState !== 'visible') return;
-    settleAt = performance.now() + 500;
-    putBackSideways();
-    requestAnimationFrame(putBackSideways);
-    setTimeout(putBackSideways, 300);
+    trace.note(why);
+    if (!held) held = seen;
+    settleUntil = performance.now() + SETTLE_MS;
+    cancelAnimationFrame(settleFrame);
+    putBack();
+    trace.finish(TRACE_MS);
   }
-  document.addEventListener('visibilitychange', afterResume);
-  window.addEventListener('pageshow', afterResume);
+  document.addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? hold('hidden') : afterResume('visible')));
+  window.addEventListener('pagehide', () => hold('pagehide'));
+  window.addEventListener('pageshow', (event) => afterResume(event.persisted ? 'pageshow persisted' : 'pageshow'));
+  for (const type of ['touchstart', 'wheel', 'keydown']) {
+    window.addEventListener(type, () => settling() && (trace.note(type), endSettling()), { capture: true, passive: true });
+  }
+  new ResizeObserver(() => {
+    trace.note('resize');
+    if (settling()) putBack();
+  }).observe(container);
 
   if (!off('pinch')) {
     stopPageZoom();
@@ -759,4 +814,51 @@ function wordsIn(textLayer, rects) {
     if (piece) text += (text && !/\s$/.test(text) ? ' ' : '') + piece;
   }
   return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * A trace of the scroll around a return to the app, sent to the server's log in one entry:
+ * each event with the time since the page was hidden and what `state()` says then. Begun as the
+ * page is hidden; `finish(ms)` sends it that long after the page shows again. It starts with how
+ * this page was loaded, which says whether iOS reloaded it while it was away.
+ */
+function resumeTrace(state) {
+  // Only the iPad's (and the iPhone's) Safari, whose return is the question.
+  if (!('ontouchstart' in window && 'ongesturestart' in window)) return { begin() {}, note() {}, finish() {} };
+  const loaded = performance.getEntriesByType('navigation')[0]?.type ?? '?';
+  let lines = null;
+  let began = 0;
+  let timer = 0;
+  const line = (what) => {
+    const { left, top, width, scrollWidth, scale, held } = state();
+    return `${Math.round(performance.now() - began)} ${what} ${document.visibilityState} left=${left} top=${top} w=${width}/${scrollWidth} scale=${scale} held=${held}`;
+  };
+  return {
+    begin(why) {
+      clearTimeout(timer);
+      // One trace a time away: a pagehide after hiding, or a hide soon after loading, joins it.
+      if (lines) return void lines.push(line(why));
+      began = performance.now();
+      lines = [`loaded by ${loaded}, ${Math.round(began / 1000)} s ago`];
+      lines.push(line(why));
+    },
+    note(what) {
+      // Nothing outside a trace: reading the sizes at every scroll would cost a layout each.
+      if (lines && lines.length < 150) lines.push(line(what));
+    },
+    finish(ms) {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!lines) return;
+        const message = `resume trace\n${lines.join('\n')}`.slice(0, 7000);
+        lines = null;
+        fetch('/api/log', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ level: 'trace', message, where: location.pathname }),
+          keepalive: true,
+        }).catch(() => {});
+      }, ms);
+    },
+  };
 }

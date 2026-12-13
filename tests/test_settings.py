@@ -1,6 +1,6 @@
 import pytest
 
-from carrel.settings import DEFAULTS, LONGEST_NOTE, Settings, checked, load, model
+from carrel.settings import DEFAULTS, LONGEST_NOTE, Settings, checked, effort, load, model
 
 
 def test_the_defaults_when_nothing_is_saved_or_it_cannot_be_read(tmp_path):
@@ -32,10 +32,22 @@ def test_saved_and_read_again(tmp_path):
 
 
 def test_a_model_a_page_names():
-    assert [model(name) for name in ("haiku", "sonnet", "gpt", None, 3)] == [
+    assert [model(name) for name in ("haiku", "fable", "gpt", None, 3)] == [
         "haiku",
-        "sonnet",
+        "fable",
         "opus",
         "opus",
         "opus",
+    ]
+
+
+def test_an_effort_a_page_names():
+    """An effort not ours, or none, is Auto: Claude Code's own default for the model."""
+    assert [effort(name) for name in ("low", "xhigh", "max", "huge", None, 3)] == [
+        "low",
+        "xhigh",
+        "max",
+        None,
+        None,
+        None,
     ]

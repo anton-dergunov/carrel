@@ -2,14 +2,15 @@
 // model's name on the chat's status line. The look, kept on this device by boot.js: the colours,
 // whether a dark theme darkens the paper, the text sizes of the library, the chat and the rest,
 // and how a paper's pages are drawn; and where the chat sits, kept by layout.js. The chat's: the model this device's chats
-// start on, kept on the device, and a note about the reader that every chat carries in its system
+// start on and the effort they think with, kept on the device, and a note about the reader that every chat carries in its system
 // prompt, kept on the server. Both reach a chat when its Claude Code process starts; a running
 // chat keeps what it started with, so its prompt cache stays valid.
 import { icon } from './rows.js';
 
 const MODEL_KEY = 'carrel.model';
+const EFFORT_KEY = 'carrel.effort';
 // A word under each model's name, for the choice.
-const HINTS = { opus: 'Deepest', sonnet: 'Balanced', haiku: 'Fastest, cheapest' };
+const HINTS = { fable: 'Most capable · may use credits', opus: 'Deep', sonnet: 'Balanced', haiku: 'Fastest, cheapest' };
 // How long typing in the note pauses before it is saved.
 const SAVE_AFTER_MS = 800;
 const FAMILIES = [
@@ -48,18 +49,23 @@ export function sectionFor(asked) {
   return asked === 'chat' ? 'chat' : 'top';
 }
 
-/** What the sheet says when this chat runs on another model than the one chosen, else ''. */
+/**
+ * What the sheet says when this chat runs otherwise than new chats will start, else ''. `live` and
+ * `chosen` are {model, effort} (an effort of null is Auto), `name` names one as the status line does.
+ */
 export function modelLine(live, chosen, name) {
-  if (!live || !chosen || live === chosen) return '';
+  if (!live?.model || !chosen?.model) return '';
+  if (live.model === chosen.model && (live.effort ?? null) === (chosen.effort ?? null)) return '';
   return `This chat stays on ${name(live)}; the next one starts on ${name(chosen)}.`;
 }
 
 /**
- * `liveModel()` is the model this chat's process runs on, or null; `name(model)` how the status
- * line names one; `onOpen()` follows the sheet opening, `onModel()` a model being chosen;
- * `layout` is layout.js's control, for where the chat sits. Returns
- * `model()`, the model this device's chats start on (null until it is known), `show(open,
- * section)` and `shown()`.
+ * `liveModel()` is what this chat's process runs on, {model, effort}, or null; `name({model,
+ * effort})` how the status line names it; `onOpen()` follows the sheet opening, `onModel()` a
+ * model or an effort being chosen; `layout` is layout.js's control, for where the chat sits.
+ * Returns `model()`, the model this device's chats start on (null until it is known), `effort()`,
+ * the effort they think with (null for Auto), `effortName(effort)`, `show(open, section)` and
+ * `shown()`.
  */
 export function startSettings({ liveModel, name, onOpen = () => {}, onModel = () => {}, layout = null }) {
   const sheet = document.getElementById('settings-dialog');
@@ -68,7 +74,9 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
   const look = window.carrelLook;
   let models = [];
   let defaultModel = null;
-  let chosen = rememberedModel();
+  let chosen = remembered(MODEL_KEY);
+  let efforts = [];
+  let chosenEffort = remembered(EFFORT_KEY);
   let savedNote = null;
   let saveTimer = 0;
   let saving = Promise.resolve();
@@ -95,6 +103,17 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
   const line = el('p', 'hint');
   const modelGroup = el('section', 'group');
   modelGroup.append(groupTitle('div', 'Model', 'this device'), choices, line);
+
+  // The effort: Auto (Claude Code's default for the model), or a level, kept on this device.
+  const effortChoices = el('div', 'segmented effort-choices');
+  effortChoices.setAttribute('role', 'radiogroup');
+  effortChoices.setAttribute('aria-label', 'The effort new chats think with');
+  const effortGroup = el('section', 'group');
+  effortGroup.append(
+    groupTitle('div', 'Effort', 'this device'),
+    effortChoices,
+    el('p', 'hint', 'How long it thinks before answering. Extra high is High on a model without it.'),
+  );
 
   // The note about the reader: kept on the server, for every device.
   const note = Object.assign(el('textarea'), {
@@ -296,6 +315,8 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
     models = settings.models;
     defaultModel = settings.default_model;
     if (!models.some((m) => m.id === chosen)) chosen = null;
+    efforts = settings.efforts ?? [];
+    if (!efforts.some((e) => e.id === chosenEffort)) chosenEffort = null;
     note.maxLength = settings.longest_note;
     if (savedNote === null || note.value === savedNote) note.value = settings.note;
     savedNote = settings.note;
@@ -305,6 +326,14 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
 
   function model() {
     return chosen ?? defaultModel;
+  }
+
+  function effort() {
+    return chosenEffort;
+  }
+
+  function effortName(id) {
+    return efforts.find((e) => e.id === id)?.name ?? null;
   }
 
   function draw() {
@@ -320,14 +349,30 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
         choice.append(el('span', 'radio'), words);
         choice.addEventListener('click', () => {
           chosen = m.id;
-          rememberModel(chosen);
+          remember(MODEL_KEY, chosen);
           draw();
           onModel();
         });
         return choice;
       }),
     );
-    line.textContent = modelLine(liveModel(), model(), name) || 'New chats on this device start on it.';
+    effortChoices.replaceChildren(
+      ...[{ id: null, name: 'Auto' }, ...efforts].map((e) => {
+        const choice = el('button', '', e.name);
+        choice.type = 'button';
+        choice.setAttribute('role', 'radio');
+        choice.setAttribute('aria-checked', String(e.id === effort()));
+        choice.addEventListener('click', () => {
+          chosenEffort = e.id;
+          remember(EFFORT_KEY, chosenEffort);
+          draw();
+          onModel();
+        });
+        return choice;
+      }),
+    );
+    const next = { model: model(), effort: effort() };
+    line.textContent = modelLine(liveModel(), next, name) || 'New chats on this device start on it.';
   }
 
   /** Saves the note when it changed; a failure says why and is tried again at the next change. */
@@ -384,7 +429,7 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
       return;
     }
     draw();
-    chatPart.replaceChildren(modelGroup, noteGroup);
+    chatPart.replaceChildren(modelGroup, effortGroup, noteGroup);
     reveal();
   }
 
@@ -402,20 +447,22 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
   // The model new chats start on is needed before the sheet is first opened.
   load().catch(() => {});
 
-  return { model, show, shown: () => sheet.open };
+  return { model, effort, effortName, show, shown: () => sheet.open };
 }
 
-function rememberedModel() {
+function remembered(key) {
   try {
-    return localStorage.getItem(MODEL_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function rememberModel(model) {
+/** Keeps `value` under `key`; null forgets it. */
+function remember(key, value) {
   try {
-    localStorage.setItem(MODEL_KEY, model);
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
   } catch {
     // Private browsing: the choice lasts as long as the page.
   }

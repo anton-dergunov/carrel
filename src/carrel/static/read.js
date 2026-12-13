@@ -149,8 +149,8 @@ export function createReader({ onPage, onPlace, onFound, onSaved }) {
   eventBus.on('updateviewarea', ({ location }) => {
     if (file && location) {
       lastPlace = { page: location.pageNumber, scale: location.scale, left: Math.round(location.left), top: Math.round(location.top) };
-      // Hidden, or just back, the scroll may be Safari's (below): the place is saved once it settles.
-      if (document.visibilityState === 'visible' && !settling()) onPlace(lastPlace);
+      // Hidden, just back, or laid out for the app switcher, the scroll may be the browser's (below).
+      if (readersPlace()) onPlace(lastPlace);
     }
   });
 
@@ -173,14 +173,19 @@ export function createReader({ onPage, onPlace, onFound, onSaved }) {
     if (container.clientWidth !== width) refit();
   }).observe(container);
 
-  // Coming back to the app (iPad Safari) left a zoomed paper at its left edge, every time, with
-  // the zoom and the vertical scroll kept. The sideways scroll is taken as the page is hidden,
-  // while it is still the reader's, and for a moment after the page shows again it is put back
-  // whenever it differs, whatever Safari set it to meanwhile and however late; the reader's first
-  // touch, wheel or key ends that, as does a change of zoom. Meanwhile no place is saved, so a
-  // page iOS reloads comes back to the place held, not to the edge.
-  let held = null; // {left, top, scale} as the page was hidden
-  let seen = null; // the last scroll while showing, for a page hidden without notice
+  // Coming back to the app (iPad Safari) left a zoomed paper at its left edge, with the zoom and
+  // the vertical scroll kept. As the app is left, while the page is still showing, iPadOS lays it
+  // out at the other orientation's width for the app switcher's picture (1180 px for 820 on an iPad
+  // Air held upright), where the paper may fit, and the browser clamps the sideways scroll to 0;
+  // the page is hidden some 160 ms later (traces of 13 Dec 2026). So the reader's place is the last
+  // scroll at the width they scrolled at: a scroll at another width, before they scroll there
+  // themselves, is the browser's, and neither moves the place held nor is saved, or a reload comes
+  // back to the edge too. For a moment after the page shows again the place is put back whenever
+  // the scroll differs, however late Safari moves it; the reader's first touch, wheel or key ends
+  // that, as does a change of zoom.
+  let held = null; // {left, top, scale, width}, the reader's place as the page was hidden
+  let seen = null; // the reader's last scroll, at the width they scrolled at
+  let laidWidth = container.clientWidth; // the width the container was last seen resized to
   let settleUntil = 0; // until when the scroll is put back (performance.now())
   let settleFrame = 0;
   const settling = () => performance.now() < settleUntil;
@@ -192,6 +197,7 @@ export function createReader({ onPage, onPlace, onFound, onSaved }) {
     scrollWidth: container.scrollWidth,
     scale: Math.round(viewer.currentScale * 1000) / 1000,
     held: held && Math.round(held.left),
+    seen: seen && `${Math.round(seen.left)}@${seen.width}`,
   }));
   // The page's first place, as loaded: a page iOS reloaded while away shows here, not as a return.
   trace.begin('reader made');
@@ -200,17 +206,19 @@ export function createReader({ onPage, onPlace, onFound, onSaved }) {
     'scroll',
     () => {
       trace.note('scroll');
-      if (document.visibilityState === 'visible' && container.clientWidth && !settling()) {
-        seen = { left: container.scrollLeft, top: container.scrollTop, scale: viewer.currentScale };
+      // A scroll at a width not yet seen resized to is the clamp of a resize in flight.
+      const width = container.clientWidth;
+      if (document.visibilityState === 'visible' && width && width === laidWidth && !settling() && (!seen || width === seen.width || touched())) {
+        seen = { left: container.scrollLeft, top: container.scrollTop, scale: viewer.currentScale, width };
       }
     },
     { passive: true },
   );
   function hold(why) {
     trace.begin(why);
-    // Held once a time away: a pagehide after the page was hidden may see Safari's scroll.
+    // Held once a time away; never the scroll now, which may be the switcher's clamp.
     if (!pdfDocument || settling() || held) return;
-    held = container.clientWidth ? { left: container.scrollLeft, top: container.scrollTop, scale: viewer.currentScale } : seen;
+    held = seen;
     trace.note('held');
   }
   function putBack() {
@@ -229,27 +237,62 @@ export function createReader({ onPage, onPlace, onFound, onSaved }) {
     cancelAnimationFrame(settleFrame);
     trace.note('settled');
     // The place as it is now, which the settling kept from being saved.
-    if (lastPlace) onPlace(lastPlace);
+    if (lastPlace && readersPlace()) onPlace(lastPlace);
   }
   function afterResume(why) {
     if (document.visibilityState !== 'visible') return;
     trace.note(why);
-    if (!held) held = seen;
-    settleUntil = performance.now() + SETTLE_MS;
+    held ??= seen;
+    settle(SETTLE_MS);
+    trace.finish(TRACE_MS);
+  }
+  function settle(ms) {
+    settleUntil = performance.now() + ms;
     cancelAnimationFrame(settleFrame);
     putBack();
-    trace.finish(TRACE_MS);
   }
   document.addEventListener('visibilitychange', () => (document.visibilityState === 'hidden' ? hold('hidden') : afterResume('visible')));
   window.addEventListener('pagehide', () => hold('pagehide'));
   window.addEventListener('pageshow', (event) => afterResume(event.persisted ? 'pageshow persisted' : 'pageshow'));
-  for (const type of ['touchstart', 'wheel', 'keydown']) {
-    window.addEventListener(type, () => settling() && (trace.note(type), endSettling()), { capture: true, passive: true });
+  // The reader's own hand: what ends the settling, and what makes a scroll at a new width theirs
+  // (the iPad turned, then the paper moved).
+  let touchedAt = -Infinity;
+  const touched = () => performance.now() - touchedAt < 1000;
+  for (const type of ['touchstart', 'touchmove', 'wheel', 'keydown', 'pointerdown']) {
+    window.addEventListener(
+      type,
+      () => {
+        touchedAt = performance.now();
+        if (settling()) {
+          trace.note(type);
+          endSettling();
+        }
+      },
+      { capture: true, passive: true },
+    );
   }
   new ResizeObserver(() => {
+    const back = container.clientWidth !== laidWidth && container.clientWidth === seen?.width;
+    laidWidth = container.clientWidth;
     trace.note('resize');
     if (settling()) putBack();
+    // Back at the reader's width with no hand on the page (the switcher's picture taken, the app
+    // never hidden): their place is put back as after a return.
+    else if (back && !touched() && document.visibilityState === 'visible') {
+      held = seen;
+      trace.note('back to width');
+      settle(SETTLE_MS);
+    }
   }).observe(container);
+  // A new paper starts with no place of the reader's: its own is put back as it opens.
+  eventBus.on('pagesinit', () => {
+    seen = null;
+    held = null;
+  });
+  /** Whether the scroll now is the reader's to save: none of the browser's own, while hidden,
+   * just back, or at a width the reader has not scrolled at. */
+  const readersPlace = () =>
+    document.visibilityState === 'visible' && !settling() && container.clientWidth === laidWidth && (!seen || seen.width === container.clientWidth);
 
   if (!off('pinch')) {
     stopPageZoom();
@@ -830,8 +873,8 @@ function resumeTrace(state) {
   let began = 0;
   let timer = 0;
   const line = (what) => {
-    const { left, top, width, scrollWidth, scale, held } = state();
-    return `${Math.round(performance.now() - began)} ${what} ${document.visibilityState} left=${left} top=${top} w=${width}/${scrollWidth} scale=${scale} held=${held}`;
+    const { left, top, width, scrollWidth, scale, held, seen } = state();
+    return `${Math.round(performance.now() - began)} ${what} ${document.visibilityState} left=${left} top=${top} w=${width}/${scrollWidth} scale=${scale} held=${held} seen=${seen}`;
   };
   return {
     begin(why) {

@@ -38,13 +38,13 @@ from typing import Any
 import numpy as np
 
 from . import map_layout
+from .claude_code import ClaudeCode
 from .usage import state_dir
 
 log = logging.getLogger("carrel")
 
 NAMED_FROM = 20  # a group's most central titles the naming call sees
 LONGEST_NAME = 40
-NAMES_MODEL = "sonnet"  # unless the library's config names a `filing_model`
 DRAW_TIMEOUT_S = 600
 
 NAMES_PROMPT = """\
@@ -82,12 +82,21 @@ class MeaningMap:
     """`meaning` is carrel's Meaning, whose space holds the vectors. `namer(prompt, ids)` answers
     `{id: name}` (default: a model through Claude Code); `child=False` draws in this process."""
 
-    def __init__(self, meaning, *, namer: Namer | None = None, child: bool = True):
+    def __init__(
+        self,
+        meaning,
+        *,
+        namer: Namer | None = None,
+        child: bool = True,
+        claude: ClaudeCode | None = None,
+    ):
         self.meaning = meaning
         self.library = meaning.library
         self.path = map_file(self.library.root)
-        model = getattr(self.library.lib, "CONFIG", {}).get("filing_model") or NAMES_MODEL
-        self.namer = namer or claude_namer(model, self.path.parent)
+        # The model that files papers, for Claude Code whichever agent the library uses.
+        self.namer = namer or claude_namer(
+            self.library.lib.model_for("filing", "claude"), self.path.parent, claude
+        )
         self.child = child
         self._guard = threading.Lock()
         self._worker: threading.Thread | None = None
@@ -289,17 +298,20 @@ def parse_names(reply: Any, asked: Sequence[str]) -> dict[str, str]:
     return out
 
 
-def claude_namer(model: str, folder: Path) -> Namer:
-    """One request to `model` through the SDK's Claude Code: no tools, none of the reader's
+def claude_namer(model: str, folder: Path, claude: ClaudeCode | None = None) -> Namer:
+    """One request to `model` through Claude Code: no tools, none of the reader's
     settings, nothing saved, run in the maps' folder so no chat list shows it."""
 
     def name(prompt: str, ids: Sequence[str]) -> Mapping[str, Any]:
-        return asyncio.run(_ask(model, folder, prompt, list(ids)))
+        cli, _ = (claude or ClaudeCode()).find()
+        return asyncio.run(_ask(model, folder, prompt, list(ids), cli))
 
     return name
 
 
-async def _ask(model: str, folder: Path, prompt: str, ids: list[str]) -> Mapping[str, Any]:
+async def _ask(
+    model: str, folder: Path, prompt: str, ids: list[str], cli: str | None = None
+) -> Mapping[str, Any]:
     from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -311,6 +323,7 @@ async def _ask(model: str, folder: Path, prompt: str, ids: list[str]) -> Mapping
     }
     options = ClaudeAgentOptions(
         cwd=folder,
+        cli_path=cli,
         model=model,
         tools=[],
         setting_sources=[],

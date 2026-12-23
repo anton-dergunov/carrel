@@ -45,9 +45,10 @@ from claude_agent_sdk import (
     list_sessions,
 )
 
+from .claude_code import ClaudeCode
 from .engine import Library, Paper
 from .prompt import compose, context_line, selection_block, split_question
-from .settings import Settings
+from .settings import DEFAULT_MODEL, Settings, offered, runs, unasked
 from .settings import effort as known_effort
 from .settings import model as known_model
 from .usage import record_permission, record_session
@@ -174,6 +175,7 @@ class Session:
         clock: Callable[[], float] = time.time,
         settings: Settings | None = None,
         commands: dict | None = None,
+        claude: ClaudeCode | None = None,
     ):
         self.library = library
         self.id = session_id or str(uuid.uuid4())
@@ -182,6 +184,9 @@ class Session:
         # The model the running process started on, the one the asking page chose; None while
         # there is no process.
         self.model: str | None = None
+        # The exact version that is ("claude-opus-5-6"): what Claude Code's list says when it
+        # starts, then what it says it runs.
+        self.runs_on: str | None = None
         # The effort it started with, likewise; None for Claude Code's default.
         self.effort: str | None = None
         # Numbers restart when the server does; a page that saw another epoch draws anew.
@@ -192,8 +197,10 @@ class Session:
         self._clock = clock
         # The plan's usage, shared by every chat; a change of a limit's state makes it stale.
         self.usage = usage if usage is not None else Usage(clock)
-        # The slash commands Claude Code offers, learnt when a process starts.
+        # The slash commands and the models Claude Code offers, learnt when a process starts.
         self.commands = commands if commands is not None else {}
+        self.claude = claude or ClaudeCode()
+        self._running: tuple[str | None, str] = (None, "")  # the Claude Code last started
         self.seq = 0
         self.log: list[dict] = []
         self.subscribers: set[Send] = set()
@@ -228,6 +235,7 @@ class Session:
             "busy": self.busy,
             "live": self.client is not None,
             "model": self.model,
+            "runs_on": self.runs_on,
             "effort": self.effort,
             "cache_expires_at": expires,
         }
@@ -330,10 +338,14 @@ class Session:
             await self.emit("Question", question)
             await self.emit_state()
             if self.client is None:
-                self.model = known_model(model)
+                self.model = known_model(model, self.commands.get("models"))
                 self.effort = known_effort(effort)
                 self.client = await self._connect()
                 await self.learn_commands(self.client)
+                self.runs_on = next(
+                    (m["exact"] for m in self.commands.get("models", []) if m["id"] == self.model),
+                    None,
+                )
                 self._relay = asyncio.create_task(self._relay_messages())
             if not self.started:
                 record_session(self.id)
@@ -345,6 +357,7 @@ class Session:
             self.busy = False
             if self.client is None:
                 self.model = None
+                self.runs_on = None
                 self.effort = None
             raise
 
@@ -352,6 +365,9 @@ class Session:
         info = await client.get_server_info()
         if info and isinstance(info.get("commands"), list):
             self.commands["listed"] = info["commands"]
+        if info and (models := offered(info.get("models"))):
+            self.commands["models"] = models
+            self.commands["version"] = self._running[1]
 
     def _selection(self, selection: object, open_paper: Paper | None) -> tuple[dict | None, str]:
         """A selection as the question shows it, and as the prompt carries it."""
@@ -393,12 +409,16 @@ class Session:
             return None
 
     async def _connect_client(self) -> ClaudeSDKClient:
+        self._running = await asyncio.to_thread(self.claude.find)
         client = ClaudeSDKClient(self.options())
         await client.connect()
         return client
 
     def options(self) -> ClaudeAgentOptions:
         settings = self.settings.get()
+        # What the default was in another release is not what it is in the one about to start.
+        listed_by = self.commands.get("version")
+        models = self.commands.get("models") if listed_by == self._running[1] else None
         # A resumed chat keeps the system prompt Claude Code recorded when it began, so a note
         # changed since then reaches only new chats.
         prompt = (
@@ -406,7 +426,8 @@ class Session:
         )
         return ClaudeAgentOptions(
             cwd=self.library.root,
-            model=self.model or known_model(None),
+            cli_path=self._running[0],
+            model=runs(self.model or DEFAULT_MODEL, models),
             effort=self.effort,
             **prompt,
             add_dirs=self.folders,
@@ -429,6 +450,9 @@ class Session:
                 if isinstance(message, SystemMessage) and message.subtype == "init":
                     # The commands bound to a terminal; the server's list does not mark them.
                     self.commands["terminal"] = message.data.get("terminal_slash_commands", [])
+                    if (exact := message.data.get("model")) and exact != self.runs_on:
+                        self.runs_on = exact
+                        await self.emit_state()
                 await self.emit(type(message).__name__, to_wire(message))
                 if isinstance(message, ResultMessage):
                     self.usage.drop()  # the answer spent some of the plan; the page asks next
@@ -508,6 +532,7 @@ class Session:
             self._relay = None
         client, self.client = self.client, None
         self.model = None
+        self.runs_on = None
         self.effort = None
         self.busy = False
         if client:
@@ -527,11 +552,14 @@ class Sessions:
         connect: Callable | None = None,
         clock: Callable[[], float] = time.time,
         settings: Settings | None = None,
+        claude: ClaudeCode | None = None,
     ):
         self.library = library
         self.chats: dict[str, Session] = {}
         self.usage = Usage(clock)  # the plan's usage, shared by every chat
-        self.commands: dict = {}  # the slash commands, as the latest process to start offered them
+        # The slash commands and the models, as the latest process to start offered them.
+        self.commands: dict = {}
+        self.claude = claude or ClaudeCode()
         self.settings = settings or Settings()
         self._made = dict(
             extra_folders=extra_folders,
@@ -540,6 +568,7 @@ class Sessions:
             settings=self.settings,
             commands=self.commands,
             usage=self.usage,
+            claude=self.claude,
         )
         self._clock = clock
         self._learning = asyncio.Lock()
@@ -621,6 +650,25 @@ class Sessions:
             and not command["name"].startswith("_")
             and command["name"] not in terminal
         ]
+
+    async def model_list(self) -> dict:
+        """The models a chat can run on, as Claude Code offers them, and its version: known once a
+        process of this version has started, else from one started to ask (which asks the model
+        nothing). `known` is false when it could not say, and the aliases stand in."""
+        _, version = await asyncio.to_thread(self.claude.find)
+        async with self._learning:
+            if "models" not in self.commands or self.commands["version"] not in ("", version):
+                try:
+                    async with self._probe() as (probe, client):
+                        await probe.learn_commands(client)
+                except Exception as error:
+                    log.warning("could not list the models: %s", error)
+        models = self.commands.get("models")
+        return {
+            "models": models or unasked(),
+            "known": bool(models),
+            "claude_code": self.commands.get("version") or version,
+        }
 
     async def reap(self) -> None:
         """Closes the chats whose prompt cache has expired."""

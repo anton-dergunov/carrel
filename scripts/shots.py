@@ -247,6 +247,7 @@ def settings_pass(page, note: str | None, out: Path) -> None:
     page.wait_for_timeout(300)
     page.click("#model")
     page.wait_for_selector("#reader-note")
+    page.wait_for_selector(".model-choices button", timeout=30_000)  # Claude Code says which
     page.wait_for_timeout(400)  # the dialog's fade
     print(
         "settings: model",
@@ -255,6 +256,14 @@ def settings_pass(page, note: str | None, out: Path) -> None:
         repr(page.input_value("#reader-note")),
     )
     page.screenshot(path=out / "settings-1-sheet.png")
+    if page.is_visible(".more-models"):
+        page.click(".more-models")
+        print(
+            "settings: models",
+            page.eval_on_selector_all(".model-choices .name", "els => els.map(e => e.textContent)"),
+        )
+        page.screenshot(path=out / "settings-1-older.png")
+        page.click(".more-models")
     if note is not None:
         with page.expect_response(
             lambda r: r.url.endswith("/api/settings") and r.request.method == "PUT"

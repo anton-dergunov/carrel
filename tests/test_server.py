@@ -177,8 +177,7 @@ def test_no_chats_yet(client, monkeypatch, tmp_path):
 
 def test_the_note_is_shared_by_every_page(client):
     settings = client.get("/api/settings").json()
-    assert (settings["note"], settings["default_model"]) == ("", "opus")
-    assert [model["id"] for model in settings["models"]] == ["fable", "opus", "sonnet", "haiku"]
+    assert (settings["note"], settings["default_model"]) == ("", "default")
     assert [level["id"] for level in settings["efforts"]] == [
         "low",
         "medium",
@@ -326,10 +325,44 @@ class Commands:
     """Claude Code, as far as listing its commands goes."""
 
     async def get_server_info(self):
-        return {"commands": [{"name": "overview", "description": "A pre-read note"}]}
+        return {
+            "commands": [{"name": "overview", "description": "A pre-read note"}],
+            "models": [
+                {"value": "opus", "resolvedModel": "claude-opus-9-1", "displayName": "Opus 9.1"}
+            ],
+        }
 
     async def disconnect(self):
         pass
+
+
+def test_the_models(library):
+    starts = []
+
+    async def connect():
+        starts.append(1)
+        return Commands()
+
+    app = make_app(library, sessions=Sessions(library, connect=connect))
+    with TestClient(app, base_url="http://127.0.0.1:8517") as client:
+        for _ in range(2):  # asked once: the second time the answer is known
+            reply = client.get("/api/models").json()
+            assert reply["known"] is True
+            assert [(m["id"], m["name"], m["exact"]) for m in reply["models"]] == [
+                ("opus", "Opus 9.1", "claude-opus-9-1")
+            ]
+    assert starts == [1]
+
+
+def test_the_models_when_claude_code_does_not_start(library):
+    async def connect():
+        raise OSError("no such program")
+
+    app = make_app(library, sessions=Sessions(library, connect=connect))
+    with TestClient(app, base_url="http://127.0.0.1:8517") as client:
+        reply = client.get("/api/models").json()
+        assert reply["known"] is False
+        assert [m["id"] for m in reply["models"]] == ["default", "fable", "opus", "sonnet", "haiku"]
 
 
 def test_the_slash_commands(library):

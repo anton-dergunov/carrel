@@ -9,8 +9,6 @@ import { icon } from './rows.js';
 
 const MODEL_KEY = 'carrel.model';
 const EFFORT_KEY = 'carrel.effort';
-// A word under each model's name, for the choice.
-const HINTS = { fable: 'Most capable · may use credits', opus: 'Deep', sonnet: 'Balanced', haiku: 'Fastest, cheapest' };
 // How long typing in the note pauses before it is saved.
 const SAVE_AFTER_MS = 800;
 const FAMILIES = [
@@ -51,19 +49,33 @@ export function sectionFor(asked) {
 
 /**
  * What the sheet says when this chat runs otherwise than new chats will start, else ''. `live` and
- * `chosen` are {model, effort} (an effort of null is Auto), `name` names one as the status line does.
+ * `chosen` are {model, exact, effort} (an effort of null is Auto; `exact`, the version it runs, is
+ * null while unknown), `name` names one as the status line does. "Opus" and the version it stands
+ * for are the same model; "Opus" before and after an update is not.
  */
 export function modelLine(live, chosen, name) {
   if (!live?.model || !chosen?.model) return '';
-  if (live.model === chosen.model && (live.effort ?? null) === (chosen.effort ?? null)) return '';
+  const same = live.exact && chosen.exact ? live.exact === chosen.exact : live.model === chosen.model;
+  if (same && (live.effort ?? null) === (chosen.effort ?? null)) return '';
   return `This chat stays on ${name(live)}; the next one starts on ${name(chosen)}.`;
 }
 
 /**
- * `liveModel()` is what this chat's process runs on, {model, effort}, or null; `name({model,
- * effort})` how the status line names it; `onOpen()` follows the sheet opening, `onModel()` a
+ * The rows the choice shows, from `/api/models`: the newest of each family, and the older versions
+ * once `more` is asked for, or when one of them is the choice.
+ */
+export function modelRows(models, chosen, more) {
+  const older = models.filter((m) => m.older);
+  const open = more || older.some((m) => m.id === chosen);
+  return { rows: [...models.filter((m) => !m.older), ...(open ? older : [])], open, folds: older.length > 0 };
+}
+
+/**
+ * `liveModel()` is what this chat's process runs on, {model, exact, effort}, or null; `name({model,
+ * exact, effort})` how the status line names it; `onOpen()` follows the sheet opening, `onModel()` a
  * model or an effort being chosen; `layout` is layout.js's control, for where the chat sits.
- * Returns `model()`, the model this device's chats start on (null until it is known), `effort()`,
+ * Returns `model()`, the model this device's chats start on (null until it is known), `exact()`,
+ * the version that is (null while Claude Code has not said), `effort()`,
  * the effort they think with (null for Auto), `effortName(effort)`, `show(open, section)` and
  * `shown()`.
  */
@@ -73,6 +85,7 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
   const gear = document.getElementById('settings-button');
   const look = window.carrelLook;
   let models = [];
+  let moreModels = false; // the older versions are shown
   let defaultModel = null;
   let chosen = remembered(MODEL_KEY);
   let efforts = [];
@@ -100,9 +113,15 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
   const choices = el('div', 'model-choices');
   choices.setAttribute('role', 'radiogroup');
   choices.setAttribute('aria-label', 'The model new chats start on');
+  const more = el('button', 'plain more-models');
+  more.type = 'button';
+  more.addEventListener('click', () => {
+    moreModels = more.getAttribute('aria-expanded') !== 'true';
+    draw();
+  });
   const line = el('p', 'hint');
   const modelGroup = el('section', 'group');
-  modelGroup.append(groupTitle('div', 'Model', 'this device'), choices, line);
+  modelGroup.append(groupTitle('div', 'Model', 'this device'), choices, more, line);
 
   // The effort: Auto (Claude Code's default for the model), or a level, kept on this device.
   const effortChoices = el('div', 'segmented effort-choices');
@@ -312,9 +331,7 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
     const response = await fetch('/api/settings');
     if (!response.ok) throw new Error(await response.text());
     const settings = await response.json();
-    models = settings.models;
     defaultModel = settings.default_model;
-    if (!models.some((m) => m.id === chosen)) chosen = null;
     efforts = settings.efforts ?? [];
     if (!efforts.some((e) => e.id === chosenEffort)) chosenEffort = null;
     note.maxLength = settings.longest_note;
@@ -322,6 +339,22 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
     savedNote = settings.note;
     countNote();
     onModel();
+  }
+
+  /** The models, from Claude Code: asked apart from the rest, as it may have to start to say. */
+  async function loadModels() {
+    const response = await fetch('/api/models');
+    if (!response.ok) throw new Error(await response.text());
+    const offered = await response.json();
+    models = offered.models;
+    // A version no longer offered gives way to the default, but only on Claude Code's word.
+    if (offered.known && !models.some((m) => m.id === chosen)) chosen = null;
+    if (sheet.open) draw();
+    onModel();
+  }
+
+  function exact() {
+    return models.find((m) => m.id === model())?.exact ?? null;
   }
 
   function model() {
@@ -337,15 +370,20 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
   }
 
   function draw() {
+    const shown = modelRows(models, model(), moreModels);
+    more.hidden = !shown.folds;
+    more.setAttribute('aria-expanded', String(shown.open));
+    more.replaceChildren(icon('chevron-right', 'icon chevron'), 'Older versions');
     choices.replaceChildren(
-      ...models.map((m) => {
+      ...(models.length ? [] : [el('p', 'hint', 'Asking Claude Code…')]),
+      ...shown.rows.map((m) => {
         const choice = el('button');
         choice.type = 'button';
         choice.setAttribute('role', 'radio');
         choice.setAttribute('aria-checked', String(m.id === model()));
         const words = el('span', 'words');
         words.append(el('span', 'name', m.name));
-        if (HINTS[m.id]) words.append(el('span', 'sub', HINTS[m.id]));
+        if (m.hint) words.append(el('span', 'sub', m.hint));
         choice.append(el('span', 'radio'), words);
         choice.addEventListener('click', () => {
           chosen = m.id;
@@ -371,7 +409,7 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
         return choice;
       }),
     );
-    const next = { model: model(), effort: effort() };
+    const next = { model: model(), exact: exact(), effort: effort() };
     line.textContent = modelLine(liveModel(), next, name) || 'New chats on this device start on it.';
   }
 
@@ -422,6 +460,8 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
     sheet.showModal();
     noteSays('');
     reveal();
+    // Again at each opening: Claude Code may have been updated since.
+    loadModels().catch(() => {});
     try {
       await load();
     } catch (error) {
@@ -446,8 +486,9 @@ export function startSettings({ liveModel, name, onOpen = () => {}, onModel = ()
   });
   // The model new chats start on is needed before the sheet is first opened.
   load().catch(() => {});
+  loadModels().catch(() => {});
 
-  return { model, effort, effortName, show, shown: () => sheet.open };
+  return { model, exact, effort, effortName, show, shown: () => sheet.open };
 }
 
 function remembered(key) {

@@ -8,7 +8,7 @@ requires-python = ">=3.12"
 dependencies = [
     # Pinned: Claude Code comes bundled with it, and an update is a deliberate bump
     # (ask the dozen questions again, run the engine's reading canary).
-    "claude-agent-sdk==0.2.174",
+    "claude-agent-sdk==0.2.204",
     "contourpy>=1.2",
     "numpy>=2",         # meaning.py, imported from the engine: the papers' vectors
     "pymupdf>=1.26",    # AGPL-3.0; highlights.py, imported from the engine: the highlights in the PDFs

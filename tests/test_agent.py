@@ -68,6 +68,19 @@ def test_the_engine_is_named_when_it_is_not_the_default(tmp_path, monkeypatch, g
     assert arguments[2:] == ["--engine", str((tmp_path / "engine").resolve())]
 
 
+def test_the_claude_code_chosen_goes_along(tmp_path):
+    def given(*argv):
+        return cli.serve_arguments(parsed("--library", str(tmp_path), *argv))[2:]
+
+    (tmp_path / "2.1").touch()
+    (tmp_path / "claude").symlink_to(tmp_path / "2.1")
+    assert given() == []
+    assert given("--claude", "bundled") == ["--claude", "bundled"]
+    # The link, not the release it points to now: an update moves it.
+    path = str(tmp_path / "claude")
+    assert given("--claude", path) == ["--claude", path]
+
+
 def test_status_reads_the_service_and_not_its_nested_sections():
     printed = """gui/502/com.anton.carrel = {
 \tstate = running

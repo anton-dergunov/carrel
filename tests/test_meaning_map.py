@@ -181,7 +181,8 @@ class FakeMeaning:
         self.ids, self.vectors = ids, vectors
         self.encoder = SimpleNamespace(model="test/fake")
         self.library = SimpleNamespace(
-            root=Path("/nowhere/library"), lib=SimpleNamespace(CONFIG={})
+            root=Path("/nowhere/library"),
+            lib=SimpleNamespace(model_for=lambda role, agent: "sonnet"),
         )
         papers = {i: {"topic": t, "title": f"Title of {i}"} for i, t in zip(ids, topics)}
         self.built = SimpleNamespace(papers=papers)

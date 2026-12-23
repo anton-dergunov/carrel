@@ -43,8 +43,9 @@ def running(port: int) -> dict | None:
 def serve(args) -> None:
     import uvicorn
 
+    from .claude_code import ClaudeCode
     from .server import make_app
-    from .settings import DEFAULT_MODEL, Settings, settings_file
+    from .settings import Settings, settings_file
     from .tailnet import HTTPS_PORT, Tailnet
 
     sys.stdout.reconfigure(line_buffering=True)  # the banner reaches a log file at once
@@ -70,15 +71,20 @@ def serve(args) -> None:
         if not folder.is_dir():
             raise LibraryError(f"--add-dir {folder}: no such folder")
     settings = Settings(settings_file())
+    claude = ClaudeCode(args.claude)
+    program, version = claude.find()
+    if not version:
+        raise LibraryError(f"--claude {args.claude}: not a Claude Code that runs")
     app = make_app(
         library,
         tailnet=tailnet,
         extra_folders=extra,
         settings=settings,
+        claude=claude,
     )
 
     print(f"{APP_NAME} {__version__}: {library.root} (PDFs in {library.pdf_root})")
-    print(f"  chats run on the model each device chooses (at first {DEFAULT_MODEL})")
+    print(f"  chats run Claude Code {version} ({program or 'bundled'}), on each device's model")
     for folder in [*library.outside_folders(), *extra]:
         print(f"  the agent also reads {folder}")
     print(f"  on this Mac:   http://127.0.0.1:{args.port}/")
@@ -127,6 +133,11 @@ def serve_arguments(args) -> list[str]:
         arguments += ["--login", login]
     for folder in args.add_dir or []:
         arguments += ["--add-dir", str(Path(folder).expanduser().resolve())]
+    if args.claude == "bundled":
+        arguments += ["--claude", args.claude]
+    elif args.claude != "newest":
+        # Not resolved: an installer's link is what follows its updates.
+        arguments += ["--claude", str(Path(args.claude).expanduser().absolute())]
     return arguments
 
 
@@ -177,6 +188,13 @@ def serve_options(parser: argparse.ArgumentParser) -> None:
         "--engine",
         help="the agentic-paper-library checkout (default: $CARREL_ENGINE, "
         "or ~/projects/products/agentic-paper-library)",
+    )
+    parser.add_argument(
+        "--claude",
+        default="newest",
+        metavar="WHICH",
+        help="the Claude Code chats run: the newest of the installed and the bundled one "
+        "(default), `bundled`, or a program's path",
     )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument(

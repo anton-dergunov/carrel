@@ -48,6 +48,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from . import APP_NAME, __version__
 from .catalog import Catalog
+from .claude_code import ClaudeCode
 from .edits import EditError, Edits, discard_upload, save_upload
 from .engine import Library
 from .highlights import Highlights
@@ -56,7 +57,7 @@ from .meaning_map import MeaningMap
 from .scans import Scans
 from .search import SearchError, search
 from .session import Session, Sessions
-from .settings import DEFAULT_MODEL, EFFORTS, LONGEST_NOTE, MODELS, Settings
+from .settings import DEFAULT_MODEL, EFFORTS, LONGEST_NOTE, Settings
 from .tailnet import Tailnet
 
 log = logging.getLogger("carrel")
@@ -192,16 +193,18 @@ def make_app(
     meaning: Meaning | None = None,
     meaning_map: MeaningMap | None = None,
     highlights: Highlights | None = None,
+    claude: ClaudeCode | None = None,
 ):
     """`tailnet`: who is admitted beside this Mac itself, and the address the tablet opens,
-    for the Mac app's menu. Without it, only this Mac is."""
-    sessions = sessions or Sessions(library, extra_folders, settings=settings)
+    for the Mac app's menu. Without it, only this Mac is. `claude`: the Claude Code to run."""
+    claude = claude or ClaudeCode()
+    sessions = sessions or Sessions(library, extra_folders, settings=settings, claude=claude)
     highlights = highlights or Highlights(library)
     scans = Scans(library)
     catalog = catalog or Catalog(library, highlights=highlights)
     edits = edits or Edits(library)
     meaning = meaning or Meaning(library, catalog)
-    meaning_map = meaning_map or MeaningMap(meaning)
+    meaning_map = meaning_map or MeaningMap(meaning, claude=claude)
     # One PDF written at a time: a save checks the file's version, then replaces it.
     writing = asyncio.Lock()
     # The reader's marks are one file, written one change at a time.
@@ -471,6 +474,9 @@ def make_app(
             listed = []
         return JSONResponse(listed)
 
+    async def models(request: Request) -> Response:
+        return JSONResponse(await sessions.model_list())
+
     async def usage(request: Request) -> Response:
         return JSONResponse(await sessions.usage_now())
 
@@ -482,7 +488,6 @@ def make_app(
         return JSONResponse(
             {
                 **values,
-                "models": [{"id": alias, "name": name} for alias, name in MODELS.items()],
                 "default_model": DEFAULT_MODEL,
                 "efforts": [{"id": level, "name": name} for level, name in EFFORTS.items()],
                 "longest_note": LONGEST_NOTE,
@@ -768,6 +773,7 @@ def make_app(
             Route("/api/overview/{path:path}", overview, methods=["GET", "HEAD"]),
             Route("/api/overview/{path:path}", delete_overview, methods=["DELETE"]),
             Route("/api/commands", commands),
+            Route("/api/models", models),
             Route("/api/usage", usage),
             Route("/api/chats", chats),
             Route("/api/ping", ping),

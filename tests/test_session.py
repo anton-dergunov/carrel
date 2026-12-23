@@ -5,6 +5,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from claude_agent_sdk import (
@@ -33,7 +34,7 @@ from carrel.session import (
     history,
     to_wire,
 )
-from carrel.settings import Settings
+from carrel.settings import Settings, offered
 
 PDF = "recsys/Wide & Deep. A Test Paper.pdf"
 RESULT = ResultMessage(
@@ -117,8 +118,55 @@ async def test_a_chat_runs_on_the_model_of_the_page_that_started_it(library):
     await talk.close()
     assert talk.state()["model"] is None
     await talk.handle({"type": "ask", "text": "Again?", "model": "gpt"})
-    assert talk.state()["model"] == "opus"
+    assert (talk.state()["model"], talk.options().model) == ("default", "opus")
     await talk.close()
+
+
+async def test_a_chat_says_the_exact_model_it_runs(library):
+    client = FakeClient()
+    commands = {
+        "models": offered(
+            [{"value": "opus", "resolvedModel": "claude-opus-9-1", "displayName": "Opus 9.1"}]
+        )
+    }
+    talk = Session(library, connect=connecting(client), commands=commands)
+    await talk.handle({"type": "ask", "text": "What is it?", "model": "opus"})
+    assert (talk.state()["model"], talk.state()["runs_on"]) == ("opus", "claude-opus-9-1")
+    # What Claude Code says it runs has the last word.
+    client.replies.put_nowait(SystemMessage(subtype="init", data={"model": "claude-opus-9-2"}))
+    for _ in range(100):
+        if talk.runs_on == "claude-opus-9-2":
+            break
+        await asyncio.sleep(0.01)
+    assert talk.state()["runs_on"] == "claude-opus-9-2"
+    await talk.close()
+    assert talk.state()["runs_on"] is None
+
+
+def test_the_default_after_an_update_is_not_the_old_releases(library):
+    listed = [{"value": "default", "resolvedModel": "claude-opus-5-5"}]
+    talk = Session(library, commands={"models": offered(listed), "version": "2.1.0"})
+    talk._running = (None, "2.1.0")
+    assert talk.options().model == "claude-opus-5-5"
+    talk._running = ("/bin/claude", "2.2.0")
+    assert (talk.options().model, talk.options().cli_path) == ("opus", "/bin/claude")
+
+
+async def test_a_new_release_of_claude_code_is_asked_its_models_again(library):
+    claude = SimpleNamespace(find=lambda: (None, "2.1.0"))
+    sessions = Sessions(library, connect=connecting(FakeClient()), claude=claude)
+    sessions.commands.update(models=offered([{"value": "opus"}]), version="2.0.0")
+    probes = []
+
+    async def learn(self, client):
+        probes.append(1)
+        self.commands["version"] = "2.1.0"
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Session, "learn_commands", learn)
+        assert (await sessions.model_list())["claude_code"] == "2.1.0"
+        await sessions.model_list()
+    assert probes == [1]
 
 
 async def test_a_chat_thinks_with_the_effort_of_the_page_that_started_it(library):

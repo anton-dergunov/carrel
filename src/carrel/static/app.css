@@ -1252,9 +1252,15 @@ button.plain {
 .model-choices button[aria-checked="true"] .radio { border: 2px solid var(--accent); }
 .model-choices button[aria-checked="true"] .radio::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--accent); }
 .model-choices .words { flex: 1; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.model-choices .sub { font-size: calc(14px * var(--scale)); color: var(--muted); }
+.model-choices .name { flex: none; }
+.model-choices .sub { font-size: calc(14px * var(--scale)); color: var(--muted); text-align: right; }
 .model-choices button[aria-checked="true"] { background: var(--surface); }
 .model-choices button[aria-checked="true"] .name { font-weight: 600; }
+.model-choices > .hint { margin: 0; padding: 14px 16px; }
+.more-models { display: flex; align-items: center; gap: 6px; min-height: 40px; font-size: calc(14px * var(--scale)); color: var(--muted); }
+.more-models[hidden] { display: none; }
+.more-models .chevron { width: 14px; height: 14px; transition: transform 0.12s ease-out; }
+.more-models[aria-expanded="true"] .chevron { transform: rotate(90deg); }
 
 /* The note */
 #reader-note {

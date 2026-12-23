@@ -167,7 +167,8 @@ A chat is a Claude Code session on the laptop, in the library. The tablet only s
 
 - **New chat**, and **earlier chats**, from the buttons under the chat. The list holds every chat in the library: carrel's, and the ones you had in VS Code or the terminal. Carrel's chats show up there too.
 - **The line under the chat** shows the model (and the effort, when one is chosen), how long the chat's prompt cache has left and, on a Claude subscription, how much of your 5-hour window is left and when it resets, and how much of your week is left and how long until it resets.
-- **The model** is chosen per device, in Settings or by tapping its name: Fable, Opus, Sonnet or Haiku. A new chat starts on it. Fable may be paid from usage credits rather than the plan.
+- **The model** is chosen per device, in Settings or by tapping its name. A new chat starts on it. The list is Claude Code's own: Default, which is the model it recommends, then the newest version of each model, with the rest under **Older versions**. Choose Opus, say, and you get the latest Opus as new ones come out; choose an older version and you stay on it. Fable may be paid from usage credits rather than the plan.
+- **New models** come with Claude Code. Chats run the `claude` installed on the laptop when it is newer than the one carrel brings, so `claude update` is enough, with no restart; a chat already running stays on what it started with. To keep to one Claude Code, add `--claude bundled`, or a program's path, to `carrel serve` (or to `carrel agent install`).
 - **The effort**, under it, is how long the model thinks before answering: Auto (Claude Code's own default for the model), Low, Medium, High, Extra high or Max. It is chosen per device too, and a new chat starts with it.
 - **About me**, in Settings, is a note added to each new chat's instructions: who you are, what you know, how you like answers. It is kept on the laptop and shared by every device.
 
